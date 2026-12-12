@@ -86,6 +86,7 @@ function Read-BundleState($Text, $Manifest, $Kind, $Owner) {
         throw "Unrecognized install manifest: $Manifest"
     }
     if (!$legacy) {
+        $Owner = Get-FullPath $Owner
         if ($state.appDir -isnot [string] -or $state.appDir -ne $Owner) {
             throw "Manifest belongs to a different installation: $Manifest. Use -AppOnly to leave other skills alone."
         }
@@ -194,6 +195,14 @@ function Test-HelperRunning {
     }
 }
 
+function Test-BundleFile([string]$Candidate, [string]$Expected) {
+    if ($Candidate -eq $Expected) { return $true }
+    # Older launchers can pass an absolute 8.3 path. Never resolve a relative
+    # command line against the installer's own working directory.
+    return ($Candidate -match '^[a-z]:\\' -and $Candidate.Contains('~') -and
+            [IO.Path]::GetFullPath($Candidate) -eq $Expected)
+}
+
 function Get-HelperListener($AppPath) {
     if (-not ('BundleListener' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -221,8 +230,8 @@ public static class BundleListener {
     # invocations (e.g. -Command) and inaccessible or foreign listeners.
     $script = Join-Path $AppPath 'close-to-tray.ps1'
     if ($process.Name -notin 'powershell.exe','pwsh.exe' -or
-        $process.CommandLine -notmatch '^(?:"[^"]+"|\S+)\s+(?:(?:-NoProfile|-STA|-NoLogo|-NonInteractive|-ExecutionPolicy\s+\w+|-WindowStyle\s+\w+)\s+)*-File\s+(?:"([^"]+)"|(\S+))(?:\s|$)' -or
-        ($Matches[1] -ne $script -and $Matches[2] -ne $script)) {
+        $process.CommandLine -notmatch '^(?:"[^"]+"|\S+)\s+(?:(?:-NoProfile|-STA|-NoLogo|-NonInteractive|-ExecutionPolicy\s+\w+|-WindowStyle\s+\w+)\s+)*-File\s+(?:"(?<file>[^"]+)"|(?<file>\S+))(?:\s|$)' -or
+        !(Test-BundleFile $Matches.file $script)) {
         throw 'Cannot verify the running helper belongs to this installation. Exit it manually before retrying.'
     }
     [uint32]$currentId = 0
@@ -259,7 +268,8 @@ function Get-ManagedShortcut($Path, $AppPath) {
         $link = $shell.CreateShortcut($Path)
         $launcher = Join-Path $AppPath 'close-to-tray-launch.vbs'
         if ($link.TargetPath -eq (Join-Path $env:SystemRoot 'System32\wscript.exe') -and
-            $link.Arguments -eq ('//B //Nologo "{0}"' -f $launcher)) {
+            $link.Arguments -match '^//B //Nologo "([^"]+)"\z' -and
+            (Test-BundleFile $Matches[1] $launcher)) {
             return $digest
         }
     } catch {

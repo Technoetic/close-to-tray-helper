@@ -116,7 +116,10 @@ function Test-OwnStartupShortcut([string]$Path) {
         $shell = New-Object -ComObject WScript.Shell
         $link = $shell.CreateShortcut($Path)
         return ($link.TargetPath -eq (Join-Path $env:SystemRoot 'System32\wscript.exe') -and
-                $link.Arguments -eq ('//B //Nologo "{0}"' -f $LauncherVbs))
+                $link.Arguments -match '^//B //Nologo "([^"]+)"\z' -and
+                ($Matches[1] -eq $LauncherVbs -or
+                 ($Matches[1].Contains('~') -and $Matches[1] -like '?:\*' -and
+                  [IO.Path]::GetFullPath($Matches[1]) -eq [IO.Path]::GetFullPath($LauncherVbs))))
     } catch {
         return $false
     } finally {

@@ -107,6 +107,15 @@ class TestBundleInstall(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=30,
         )
 
+    def profile_alias(self):
+        # TEMP may use a DOS alias while the installed script sees its long path.
+        # On volumes without 8.3 names the API returns the original spelling.
+        import ctypes
+        short = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(self.profile), short, len(short))
+        self.assertTrue(0 < length < len(short))
+        return Path(short.value)
+
     def make_shortcut(self, app):
         shortcut = self.startup / "Close To Tray Helper.lnk"
         result = self.powershell(r"""
@@ -242,7 +251,7 @@ class TestBundleInstall(unittest.TestCase):
         self.install("-AllHosts")
         prefs = self.app.parent / "prefs.json"
         prefs.write_text('{"mode":"DeleteTab"}', encoding="utf-8")
-        shortcut = self.make_shortcut(self.app)
+        shortcut = self.make_shortcut(self.profile_alias() / self.app.relative_to(self.profile))
         extra = self.skills[1] / "my-notes.txt"
         extra.write_bytes(b"keep my file")
 
@@ -273,13 +282,7 @@ class TestBundleInstall(unittest.TestCase):
         before, link = self.installed_files(), shortcut.read_bytes()
         app = self.app.parent / "custom [2]"
         skills = self.profile / "other skills"
-        # TEMP may use a DOS alias while the installed script sees its long path.
-        # On volumes without 8.3 names the API returns the original spelling.
-        import ctypes
-        short = ctypes.create_unicode_buffer(32768)
-        length = ctypes.windll.kernel32.GetShortPathNameW(str(self.profile), short, len(short))
-        self.assertTrue(0 < length < len(short))
-        alias = Path(short.value)
+        alias = self.profile_alias()
         self.install("-AppDir", alias / app.relative_to(self.profile),
                      "-SkillsDir", alias / skills.relative_to(self.profile))
         self.install("-AppDir", app, "-AppOnly")
@@ -335,7 +338,8 @@ class TestBundleInstall(unittest.TestCase):
             $plan = New-UninstallPlan 'app' $app
             [IO.File]::WriteAllText((Join-Path $app 'LICENSE'), 'edited while waiting')
             Invoke-UninstallPlan $plan
-        """, TEST_SCRIPT=str(self.package / "uninstall.ps1"), TEST_APP=str(self.app))
+        """, TEST_SCRIPT=str(self.package / "uninstall.ps1"),
+            TEST_APP=str(self.profile_alias() / self.app.relative_to(self.profile)))
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("File changed during uninstallation", result.stdout)
         self.assertEqual((self.app / "LICENSE").read_text(), "edited while waiting")
