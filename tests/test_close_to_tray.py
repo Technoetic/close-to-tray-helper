@@ -114,6 +114,7 @@ class TestCloseToTray(unittest.TestCase):
             self.assertTrue(ci["htclose_fallback_intercepted"])
             self.assertTrue(ci["client_passed"])
             self.assertTrue(ci["occluded_passed"])
+            self.assertTrue(ci["multi_target_verified"])
             self.assertTrue(ci["multi_passed"])
             self.assertTrue(ci["disabled_passed"])
 

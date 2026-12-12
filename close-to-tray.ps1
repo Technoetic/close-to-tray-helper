@@ -3165,38 +3165,6 @@ namespace CloseToTrayHelper
             return interceptor.TryGetCachedCloseRect(hwnd, out closeRect);
         }
 
-        private static bool FindCloseRectOffUiThread(IntPtr hwnd, out RECT closeRect, int timeoutMs)
-        {
-            closeRect = default(RECT);
-            RECT wr;
-            if (!NativeMethods.GetWindowRect(hwnd, out wr)) return false;
-            bool done = false;
-            bool found = false;
-            RECT result = default(RECT);
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                try
-                {
-                    RECT br;
-                    if (CloseButtonInterceptor.TryFindCloseButtonRectViaUia(hwnd, wr, out br))
-                    {
-                        result = br;
-                        found = true;
-                    }
-                }
-                catch { }
-                finally { done = true; }
-            });
-            var sw = Stopwatch.StartNew();
-            while (!done && sw.ElapsedMilliseconds < timeoutMs)
-            {
-                Application.DoEvents();
-                Thread.Sleep(15);
-            }
-            if (found) closeRect = result;
-            return found;
-        }
-
         // Pure live verification of WH_MOUSE_LL install/unhook, UIA close-button detection,
         // WM_NCHITTEST(HTCLOSE) fallback, paired LBUTTONUP swallowing, client pass-through,
         // overlapping-window occlusion guard, multi-window pass-through, and disable state.
@@ -3214,6 +3182,7 @@ namespace CloseToTrayHelper
             bool htCloseFallbackIntercepted = false;
             bool clientPassed = false;
             bool occludedPassed = false;
+            bool multiTargetVerified = false;
             bool multiPassed = false;
             bool disabledPassed = false;
 
@@ -3327,19 +3296,29 @@ namespace CloseToTrayHelper
                         f2.Width = 340;
                         f2.Height = 220;
                         f2.StartPosition = FormStartPosition.Manual;
-                        f2.Left = 500;
-                        f2.Top = 120;
+                        f2.Left = 180;
+                        f2.Top = 200;
                         f2.TopMost = true;
                         f2.Show();
                         PumpEvents(80);
 
-                        interceptor.UpdateTrackedWindows(new[] { f1.Handle, f2.Handle });
+                        // The second form's UIA provider can appear after Show().
+                        // Use the same bounded refresh as the first form, then
+                        // track both windows before testing the actual hit.
+                        interceptor.UpdateTrackedWindows(new[] { f2.Handle });
                         RECT cr2;
-                        if (FindCloseRectOffUiThread(f2.Handle, out cr2, 2000))
+                        if (WaitForUiaCloseRect(interceptor, f2.Handle, out cr2, 2500))
                         {
+                            interceptor.UpdateTrackedWindows(new[] { f1.Handle, f2.Handle });
                             var pt2 = new POINT { X = (cr2.Left + cr2.Right) / 2, Y = (cr2.Top + cr2.Bottom) / 2 };
+                            multiTargetVerified =
+                                NativeMethods.GetAncestor(NativeMethods.WindowFromPoint(pt2), NativeMethods.GA_ROOT) == f2.Handle &&
+                                NativeMethods.SendMessageTimeout(f2.Handle, NativeMethods.WM_NCHITTEST, IntPtr.Zero,
+                                    NativeMethods.MakeScreenLParam(pt2.X, pt2.Y),
+                                    NativeMethods.SMTO_ABORTIFHUNG | NativeMethods.SMTO_BLOCK, 80, out hitRes) != IntPtr.Zero &&
+                                hitRes.ToInt64() == NativeMethods.HTCLOSE;
                             bool mSwallowed = interceptor.ProcessMouseMessage(NativeMethods.WM_LBUTTONDOWN, pt2);
-                            multiPassed = (!mSwallowed && interceptedCount == 2);
+                            multiPassed = multiTargetVerified && !mSwallowed && interceptedCount == 2;
                         }
                         f2.Close();
                     }
@@ -3362,10 +3341,10 @@ namespace CloseToTrayHelper
             }
 
             return string.Format(
-                "hook_installed={0};hook_unhooked={1};uia_close_found={2};htclose_matched={3};single_intercepted={4};paired_up_swallowed={5};htclose_fallback_intercepted={6};client_passed={7};occluded_passed={8};multi_passed={9};disabled_passed={10};window_recovery={11}",
+                "hook_installed={0};hook_unhooked={1};uia_close_found={2};htclose_matched={3};single_intercepted={4};paired_up_swallowed={5};htclose_fallback_intercepted={6};client_passed={7};occluded_passed={8};multi_passed={9};disabled_passed={10};window_recovery={11};multi_target_verified={12}",
                 hookInstalled, hookUnhooked, uiaCloseFound, htCloseMatched,
                 singleIntercepted, pairedUpSwallowed, htCloseFallbackIntercepted,
-                clientPassed, occludedPassed, multiPassed, disabledPassed, recoveryOk);
+                clientPassed, occludedPassed, multiPassed, disabledPassed, recoveryOk, multiTargetVerified);
         }
 
         public static string RunSelfTest(string asideExe)
@@ -3514,6 +3493,7 @@ if ($SelfTest) {
             htclose_fallback_intercepted = ($kv['htclose_fallback_intercepted'] -eq 'True')
             client_passed = ($kv['client_passed'] -eq 'True')
             occluded_passed = ($kv['occluded_passed'] -eq 'True')
+            multi_target_verified = ($kv['multi_target_verified'] -eq 'True')
             multi_passed = ($kv['multi_passed'] -eq 'True')
             disabled_passed = ($kv['disabled_passed'] -eq 'True')
         }
