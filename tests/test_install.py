@@ -273,7 +273,15 @@ class TestBundleInstall(unittest.TestCase):
         before, link = self.installed_files(), shortcut.read_bytes()
         app = self.app.parent / "custom [2]"
         skills = self.profile / "other skills"
-        self.install("-AppDir", app, "-SkillsDir", skills)
+        # TEMP may use a DOS alias while the installed script sees its long path.
+        # On volumes without 8.3 names the API returns the original spelling.
+        import ctypes
+        short = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(self.profile), short, len(short))
+        self.assertTrue(0 < length < len(short))
+        alias = Path(short.value)
+        self.install("-AppDir", alias / app.relative_to(self.profile),
+                     "-SkillsDir", alias / skills.relative_to(self.profile))
         self.install("-AppDir", app, "-AppOnly")
         self.uninstall("-StartupDir", self.startup, batch_path=app / "uninstall.cmd", cwd=app)
         self.assertFalse(app.exists())

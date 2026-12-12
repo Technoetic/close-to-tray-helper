@@ -17,6 +17,17 @@ $manifestName = '.close-to-tray-bundle.json'
 function Get-FullPath([string] $Path) {
     $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     if ($full -ne [IO.Path]::GetPathRoot($full)) { $full = $full.TrimEnd('\', '/') }
+    # Windows PowerShell expands DOS aliases in $PSScriptRoot. Record the same
+    # spelling even when the install destination does not exist yet.
+    $prefix = $full
+    while ($prefix -and $prefix.Contains('~')) {
+        $expanded = [IO.Path]::GetFullPath($prefix)
+        if ($expanded -ne $prefix) {
+            $full = $expanded + $full.Substring($prefix.Length)
+            break
+        }
+        $prefix = [IO.Path]::GetDirectoryName($prefix)
+    }
     return $full
 }
 
