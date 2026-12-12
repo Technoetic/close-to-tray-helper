@@ -7,7 +7,8 @@ param(
     [switch] $AppOnly,
     [switch] $SkipSkills,
     [switch] $KeepPrefs,
-    [switch] $Force
+    [switch] $Force,
+    [Parameter(DontShow)][switch] $BundleLibrary
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +20,8 @@ function Get-FullPath([string] $Path) {
     return $full
 }
 
+# Check managed directories and files, allowing user-level junctions such
+# as a .claude dotfiles folder above the StopAt boundary.
 function Get-CheckedAttributes([string] $Path, [switch] $Directory, [string] $StopAt = '') {
     $normPath = Get-FullPath $Path
     $normStop = if ($StopAt) { Get-FullPath $StopAt } else { '' }
@@ -57,6 +60,48 @@ function Get-Digest([string] $Path, [string] $StopAt = '') {
     }
 }
 
+# The installer dot-sources this file so the same allowlist, owner and IPC
+# checks are available both in the package and in the installed uninstaller.
+$appFiles = @('close-to-tray.ps1', 'close-to-tray-launch.vbs', 'uninstall.ps1', 'uninstall.cmd', 'LICENSE')
+$skillFiles = @('SKILL.md', 'scripts\run_repl.py', 'examples\readme-title.js')
+
+function Read-BundleState($Text, $Manifest, $Kind, $Owner) {
+    $state = ConvertFrom-Json -InputObject $Text
+    $legacy = $state.format -ceq "close-to-tray-helper/$Kind/1"
+    $fields = if ($legacy) { 2 } else { 4 }
+    if (@($state.psobject.Properties).Count -ne $fields -or
+        ($state.format -cne "close-to-tray-helper/$Kind/2" -and !$legacy) -or
+        $state.files -isnot [pscustomobject]) {
+        throw "Unrecognized install manifest: $Manifest"
+    }
+    if (!$legacy) {
+        if ($state.appDir -isnot [string] -or $state.appDir -ne $Owner) {
+            throw "Manifest belongs to a different installation: $Manifest. Use -AppOnly to leave other skills alone."
+        }
+        if ($state.skillTargets -isnot [array] -or ($Kind -ne 'app' -and $state.skillTargets.Count)) {
+            throw "Invalid skill list: $Manifest"
+        }
+        foreach ($dir in $state.skillTargets) {
+            if ($dir -isnot [string] -or $dir -notmatch '^[a-z]:\\(?:.+\\)?aside-repl$' -or
+                $dir -ne (Get-FullPath $dir) -or $dir -eq $Owner) {
+                throw "Invalid skill directory: $Manifest"
+            }
+        }
+    }
+    $allowed = if ($Kind -eq 'app') { $appFiles } else { $skillFiles }
+    if ($allowed[0] -notin $state.files.psobject.Properties.Name) {
+        throw "Missing primary file in manifest: $Manifest"
+    }
+    foreach ($prop in $state.files.psobject.Properties) {
+        $known = @($prop.Value)
+        if ($prop.Name -notin $allowed -or $known.Count -lt 1 -or $known.Count -gt 2 -or
+            @($known | Where-Object { $_ -isnot [string] -or $_ -notmatch '^[0-9A-Fa-f]{64}$' }).Count) {
+            throw "Invalid file or hashes in manifest: $Manifest"
+        }
+    }
+    return $state
+}
+
 function Remove-EmptyDirsUpTo([string] $Dir, [string] $StopAt) {
     $cur = Get-FullPath $Dir
     $stop = Get-FullPath $StopAt
@@ -80,29 +125,21 @@ function New-UninstallPlan($Kind, $TargetDir) {
     if (-not $manifestHash) {
         return $null
     }
-    $state = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($manifest))
-    if (@($state.psobject.Properties).Count -ne 2 -or $state.format -cne "close-to-tray-helper/$Kind/1" -or
-        $null -eq $state.files) {
-        throw "Unrecognized install manifest: $manifest"
-    }
+    $state = Read-BundleState ([IO.File]::ReadAllText($manifest)) $manifest $Kind $app
     $toDelete = @()
     foreach ($prop in $state.files.psobject.Properties) {
         $name = $prop.Name
         $known = @($prop.Value)
-        if ($known.Count -lt 1 -or $known.Count -gt 2 -or
-            @($known | Where-Object { $_ -isnot [string] -or $_ -notmatch '^[0-9A-Fa-f]{64}$' }).Count) {
-            throw "Invalid hashes in install manifest: $manifest"
-        }
         $filePath = Join-Path $TargetDir $name
         $curHash = Get-Digest $filePath $stopAt
-        if ($curHash) {
-            if (-not $Force.IsPresent -and $curHash -notin $known) {
-                throw "Locally edited file requires manual review (re-run with -Force to remove): $filePath"
-            }
-            $toDelete += $filePath
+        if ($curHash -and !$Force -and $curHash -notin $known) {
+            throw "Locally edited file requires manual review (re-run with -Force to remove): $filePath"
         }
+        $toDelete += [pscustomobject]@{ Path = $filePath; Hash = $curHash }
     }
     return [pscustomobject]@{
+        State = $state
+        ManifestHash = $manifestHash
         Kind = $Kind
         TargetDir = $TargetDir
         StopAt = $stopAt
@@ -111,16 +148,26 @@ function New-UninstallPlan($Kind, $TargetDir) {
     }
 }
 
+function Assert-FileSnapshot($Path, $Digest, $StopAt) {
+    if ((Get-Digest $Path $StopAt) -ne $Digest) { throw "File changed during uninstallation: $Path" }
+}
+
+function Assert-UninstallPlan($Plan) {
+    Assert-FileSnapshot $Plan.Manifest $Plan.ManifestHash $Plan.StopAt
+    foreach ($f in $Plan.Files) { Assert-FileSnapshot $f.Path $f.Hash $Plan.StopAt }
+}
+
 function Invoke-UninstallPlan($Plan) {
+    Assert-UninstallPlan $Plan
     foreach ($f in $Plan.Files) {
-        if (Test-Path -LiteralPath $f -PathType Leaf) {
-            Remove-Item -LiteralPath $f -Force
-            Remove-EmptyDirsUpTo ([IO.Path]::GetDirectoryName($f)) $Plan.TargetDir
+        if ($f.Hash) {
+            Assert-FileSnapshot $f.Path $f.Hash $Plan.StopAt
+            Remove-Item -LiteralPath $f.Path -Force
+            Remove-EmptyDirsUpTo ([IO.Path]::GetDirectoryName($f.Path)) $Plan.TargetDir
         }
     }
-    if (Test-Path -LiteralPath $Plan.Manifest -PathType Leaf) {
-        Remove-Item -LiteralPath $Plan.Manifest -Force
-    }
+    Assert-FileSnapshot $Plan.Manifest $Plan.ManifestHash $Plan.StopAt
+    Remove-Item -LiteralPath $Plan.Manifest -Force
     Remove-EmptyDirsUpTo $Plan.TargetDir $Plan.StopAt
 }
 
@@ -131,12 +178,90 @@ function Test-HelperRunning {
             return $true
         }
         return $false
-    } catch {
-        return $false
     } finally {
         if ($m) { $m.Dispose() }
     }
 }
+
+function Get-HelperListener($AppPath) {
+    if (-not ('BundleListener' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class BundleListener {
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+}
+'@
+    }
+    $hwnd = [BundleListener]::FindWindow($null, 'CloseToTrayHelperIpcListener')
+    if ($hwnd -eq [IntPtr]::Zero) { return }
+    [uint32]$ownerId = 0
+    $null = [BundleListener]::GetWindowThreadProcessId($hwnd, [ref]$ownerId)
+    if (!$ownerId) { throw 'Cannot determine the running helper process.' }
+    $process = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $ownerId" -ErrorAction Stop
+    # Both old and new launchers use an absolute -File path. Refuse ambiguous
+    # invocations (e.g. -Command) and inaccessible or foreign listeners.
+    $script = Join-Path $AppPath 'close-to-tray.ps1'
+    if ($process.Name -notin 'powershell.exe','pwsh.exe' -or
+        $process.CommandLine -notmatch '^(?:"[^"]+"|\S+)\s+(?:(?:-NoProfile|-STA|-NoLogo|-NonInteractive|-ExecutionPolicy\s+\w+|-WindowStyle\s+\w+)\s+)*-File\s+(?:"([^"]+)"|(\S+))(?:\s|$)' -or
+        ($Matches[1] -ne $script -and $Matches[2] -ne $script)) {
+        throw 'Cannot verify the running helper belongs to this installation. Exit it manually before retrying.'
+    }
+    [uint32]$currentId = 0
+    $null = [BundleListener]::GetWindowThreadProcessId($hwnd, [ref]$currentId)
+    if ($currentId -ne $ownerId) { throw 'The running helper changed during verification.' }
+    return $hwnd
+}
+
+function Stop-BundleHelper($AppPath, [int] $TimeoutSeconds = 190) {
+    $hwnd = Get-HelperListener $AppPath
+    if (!$hwnd) { throw 'Cannot verify the running helper window. Exit it manually before retrying.' }
+    $message = [BundleListener]::RegisterWindowMessage('CloseToTrayHelper_Command_v1')
+    if (!$message -or ![BundleListener]::PostMessage($hwnd, $message, [IntPtr]1, [IntPtr]::Zero)) {
+        throw 'Cannot signal the running helper. Exit it manually before retrying.'
+    }
+    # Browser recovery may delay a graceful exit. Never force termination.
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (Test-HelperRunning) {
+        if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+            throw "Helper did not exit within $TimeoutSeconds s. No files changed. Retry after it exits."
+        }
+        Start-Sleep -Milliseconds 150
+    }
+    Write-Host 'Stopped running Close to Tray Helper.'
+}
+
+function Get-ManagedShortcut($Path, $AppPath) {
+    $parent = [IO.Path]::GetDirectoryName($Path)
+    $digest = Get-Digest $Path $parent
+    if (!$digest) { return }
+    $shell = New-Object -ComObject WScript.Shell
+    $link = $null
+    try {
+        $link = $shell.CreateShortcut($Path)
+        $launcher = Join-Path $AppPath 'close-to-tray-launch.vbs'
+        if ($link.TargetPath -eq (Join-Path $env:SystemRoot 'System32\wscript.exe') -and
+            $link.Arguments -eq ('//B //Nologo "{0}"' -f $launcher)) {
+            return $digest
+        }
+    } catch {
+        Write-Verbose "Could not read Startup shortcut: $Path"
+    } finally {
+        if ($link) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($link) }
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+    }
+    Write-Host "Preserved unrecognized or unrelated Startup shortcut: $Path"
+}
+
+# Library mode for install.ps1. Never run an uninstall when dot-sourced.
+if ($BundleLibrary -or $MyInvocation.InvocationName -eq '.') { return }
 
 $mutex = $null
 $locked = $false
@@ -145,11 +270,27 @@ try {
     try { $locked = $mutex.WaitOne(30000) } catch [Threading.AbandonedMutexException] { $locked = $true }
     if (!$locked) { throw 'Another bundle installation or uninstallation is already running.' }
 
+    # An installed copy must never fall back to removing the default app,
+    # even when its own manifest has gone missing.
+    if (!$PSBoundParameters.ContainsKey('AppDir') -and
+        ((Test-Path -LiteralPath (Join-Path $PSScriptRoot $manifestName)) -or
+         !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'install.ps1') -PathType Leaf))) {
+        $AppDir = $PSScriptRoot
+    }
     $app = Get-FullPath $AppDir
-    $skipSkills = $AppOnly.IsPresent -or $SkipSkills.IsPresent
-    $skillTargets = @()
-    if (-not $skipSkills) {
-        if (-not $SkillsDir) {
+    $appPlan = New-UninstallPlan 'app' $app
+    if (!$appPlan) {
+        Write-Host 'No managed Close to Tray Helper installation found.'
+        return
+    }
+    $parentRoot = [IO.Path]::GetDirectoryName($app)
+    $isDefaultAppRoot = $app -eq (Get-FullPath (Join-Path $env:LOCALAPPDATA 'CloseToTrayHelper\app'))
+    $legacyApp = $appPlan.State.format -ceq 'close-to-tray-helper/app/1'
+    $plans = @()
+    if (!$AppOnly -and !$SkipSkills) {
+        # v1 had no owner or target list. Only infer the old default hosts
+        # for the default app. Legacy custom installs require -SkillsDir.
+        if ($legacyApp -and $isDefaultAppRoot -and !$SkillsDir) {
             $codex = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.agents' }
             $claude = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }
             $SkillsDir = @(
@@ -158,24 +299,34 @@ try {
                 (Join-Path $env:USERPROFILE '.gemini\config\skills')
             )
         }
-        $skillTargets = @($SkillsDir | Where-Object { $_ } | ForEach-Object {
-            Join-Path (Get-FullPath $_) 'aside-repl'
-        } | Sort-Object -Unique)
+        $targets = $appPlan.State.skillTargets
+        if ($SkillsDir) {
+            $targets = @($SkillsDir | Where-Object { $_ } | ForEach-Object {
+                Join-Path (Get-FullPath $_) 'aside-repl'
+            } | Sort-Object -Unique)
+        }
+        foreach ($target in $targets) {
+            if (!$legacyApp -and $target -notin $appPlan.State.skillTargets) {
+                throw "Skill directory is not registered to this installation: $target"
+            }
+            $sp = New-UninstallPlan 'aside-repl' $target
+            if ($sp) {
+                if (!$legacyApp -and $sp.State.format -ceq 'close-to-tray-helper/aside-repl/1') {
+                    throw "Skill ownership unknown. Use -AppOnly to leave it in place: $target"
+                }
+                $plans += $sp
+            }
+        }
     }
+    $plans += $appPlan
 
-    # Preflight all targets before deleting anything (skills first, then app).
-    $plans = @()
-    foreach ($target in $skillTargets) {
-        $sp = New-UninstallPlan 'aside-repl' $target
-        if ($sp) { $plans += $sp }
+    # Resolve all relative inputs before releasing our working-directory handle.
+    $startupTarget = if ($StartupDir) { Get-FullPath $StartupDir } else { [Environment]::GetFolderPath('Startup') }
+    $shortcutHash = $null
+    if ($startupTarget) {
+        $shortcut = Join-Path $startupTarget 'Close To Tray Helper.lnk'
+        $shortcutHash = Get-ManagedShortcut $shortcut $app
     }
-    $appPlan = New-UninstallPlan 'app' $app
-    if ($appPlan) { $plans += $appPlan }
-
-    # Release any working-directory handle inside the app or helper root before deletion.
-    $parentRoot = [IO.Path]::GetDirectoryName($app)
-    $defaultHelperRoot = Get-FullPath (Join-Path $env:LOCALAPPDATA 'CloseToTrayHelper')
-    $isDefaultAppRoot = ($parentRoot -and $parentRoot.Equals($defaultHelperRoot, [StringComparison]::OrdinalIgnoreCase))
     $curDir = Get-FullPath ([Environment]::CurrentDirectory)
     $inApp = $curDir.Equals($app, [StringComparison]::OrdinalIgnoreCase) -or $curDir.StartsWith(($app + '\'), [StringComparison]::OrdinalIgnoreCase)
     $inDefaultRoot = $isDefaultAppRoot -and ($curDir.Equals($parentRoot, [StringComparison]::OrdinalIgnoreCase) -or $curDir.StartsWith(($parentRoot + '\'), [StringComparison]::OrdinalIgnoreCase))
@@ -185,39 +336,14 @@ try {
         Set-Location -LiteralPath $safeDir
     }
 
-    # Stop running helper (if any) and remove Startup shortcut first.
-    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $helperPs1 = Join-Path $app 'close-to-tray.ps1'
-    $fallbackPs1 = Join-Path $PSScriptRoot 'close-to-tray.ps1'
-    $stopPs1 = if (Test-Path -LiteralPath $helperPs1 -PathType Leaf) { $helperPs1 } elseif (Test-Path -LiteralPath $fallbackPs1 -PathType Leaf) { $fallbackPs1 } else { '' }
-    if ($stopPs1 -and (Test-HelperRunning)) {
-        & $psExe -NoProfile -ExecutionPolicy Bypass -File $stopPs1 -Stop | Out-Null
-        # A helper in the middle of a memory restart stops only after the browser is open again (about two
-        # minutes at most); otherwise it stops within a second.
-        $deadline = (Get-Date).AddSeconds(130)
-        $quietUntil = (Get-Date).AddSeconds(2)
-        $announced = $false
-        while ((Test-HelperRunning) -and (Get-Date) -lt $deadline) {
-            if (-not $announced -and (Get-Date) -gt $quietUntil) {
-                Write-Host 'Waiting for Close to Tray Helper to exit (up to 130 s while it finishes a browser restart)...'
-                $announced = $true
-            }
-            Start-Sleep -Milliseconds 150
-        }
-        if (Test-HelperRunning) {
-            Write-Host 'Warning: Close to Tray Helper did not exit within 130 s; it keeps running until it finishes and then exits. Its files are removed now.'
-        } else {
-            Write-Host 'Stopped running Close to Tray Helper and restored hidden windows.'
-        }
-    }
-
-    $startupTarget = if ($StartupDir) { Get-FullPath $StartupDir } else { [Environment]::GetFolderPath('Startup') }
-    if ($startupTarget) {
-        $shortcut = Join-Path $startupTarget 'Close To Tray Helper.lnk'
-        if (Test-Path -LiteralPath $shortcut -PathType Leaf) {
-            Remove-Item -LiteralPath $shortcut -Force
-            Write-Host "Removed Startup shortcut: $shortcut"
-        }
+    if (Test-HelperRunning) { Stop-BundleHelper $app }
+    # A recovery operation may have left this preflight waiting for minutes.
+    # Even -Force authorizes only the bytes reviewed before that wait.
+    foreach ($plan in $plans) { Assert-UninstallPlan $plan }
+    if ($shortcutHash) {
+        Assert-FileSnapshot $shortcut $shortcutHash $startupTarget
+        Remove-Item -LiteralPath $shortcut -Force
+        Write-Host "Removed Startup shortcut: $shortcut"
     }
 
     foreach ($plan in $plans) {
@@ -239,11 +365,7 @@ try {
         }
     }
 
-    if ($plans.Count -eq 0) {
-        Write-Host 'No managed Close to Tray Helper installation found.'
-    } else {
-        Write-Host 'Uninstall complete.'
-    }
+    Write-Host 'Uninstall complete.'
 } catch {
     [Console]::Error.WriteLine("Uninstallation failed: " + $_.Exception.Message)
     exit 1

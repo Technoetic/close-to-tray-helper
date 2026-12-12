@@ -107,6 +107,24 @@ function Get-StartupShortcutPath([string]$Dir) {
     return (Join-Path $Dir 'Close To Tray Helper.lnk')
 }
 
+function Test-OwnStartupShortcut([string]$Path) {
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    $shell = $null
+    $link = $null
+    try {
+        if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        $shell = New-Object -ComObject WScript.Shell
+        $link = $shell.CreateShortcut($Path)
+        return ($link.TargetPath -eq (Join-Path $env:SystemRoot 'System32\wscript.exe') -and
+                $link.Arguments -eq ('//B //Nologo "{0}"' -f $LauncherVbs))
+    } catch {
+        return $false
+    } finally {
+        if ($link) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($link) }
+        if ($shell) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+    }
+}
+
 function Install-StartupShortcut([string]$Dir, [string]$VbsPath, [string]$IconExe) {
     if (-not (Test-Path -LiteralPath $VbsPath -PathType Leaf)) {
         throw "Launcher not found: $VbsPath"
@@ -115,6 +133,9 @@ function Install-StartupShortcut([string]$Dir, [string]$VbsPath, [string]$IconEx
         [void](New-Item -ItemType Directory -Path $Dir -Force)
     }
     $lnkPath = Get-StartupShortcutPath $Dir
+    if ((Test-Path -LiteralPath $lnkPath) -and !(Test-OwnStartupShortcut $lnkPath)) {
+        throw 'Existing Startup shortcut does not belong to this installation.'
+    }
     $wsh = New-Object -ComObject WScript.Shell
     try {
         $sc = $wsh.CreateShortcut($lnkPath)
@@ -135,7 +156,7 @@ function Install-StartupShortcut([string]$Dir, [string]$VbsPath, [string]$IconEx
 function Uninstall-StartupShortcut([string]$Dir) {
     $lnkPath = Get-StartupShortcutPath $Dir
     $removed = $false
-    if (Test-Path -LiteralPath $lnkPath -PathType Leaf) {
+    if (Test-OwnStartupShortcut $lnkPath) {
         Remove-Item -LiteralPath $lnkPath -Force
         $removed = $true
     }
@@ -612,6 +633,7 @@ namespace CloseToTrayHelper
         private readonly Action<IntPtr> _onCloseIntercepted;
         private readonly NativeMethods.LowLevelMouseProc _hookProc;
         private IntPtr _hookHandle = IntPtr.Zero;
+        private long _retryHookAt;
         private bool _enabled = false;
         private bool _swallowNextLeftUp = false;
         private DateTime _swallowUpDeadlineUtc = DateTime.MinValue;
@@ -638,9 +660,10 @@ namespace CloseToTrayHelper
             {
                 if (_enabled == value) return;
                 _enabled = value;
+                _retryHookAt = 0;
                 if (_enabled)
                 {
-                    InstallHook();
+                    EnsureHook();
                 }
                 else
                 {
@@ -844,11 +867,24 @@ namespace CloseToTrayHelper
             return foundAny;
         }
 
-        private void InstallHook()
+        internal static bool RegistrationDue(bool enabled, IntPtr hook, long now, long retryAt)
         {
-            if (_hookHandle != IntPtr.Zero) return;
-            IntPtr hMod = NativeMethods.GetModuleHandle(null);
-            _hookHandle = NativeMethods.SetWindowsHookEx(NativeMethods.WH_MOUSE_LL, _hookProc, hMod, 0);
+            return enabled && hook == IntPtr.Zero && now >= retryAt;
+        }
+
+        // Registration can fail on a busy or unavailable desktop. Retry on the UI
+        // timer without changing the saved preference or installing a second hook.
+        public void EnsureHook()
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (!RegistrationDue(_enabled, _hookHandle, now, _retryHookAt)) return;
+            _retryHookAt = now + 5L * Stopwatch.Frequency;
+            try
+            {
+                IntPtr hMod = NativeMethods.GetModuleHandle(null);
+                _hookHandle = NativeMethods.SetWindowsHookEx(NativeMethods.WH_MOUSE_LL, _hookProc, hMod, 0);
+            }
+            catch (System.Runtime.InteropServices.ExternalException) { _hookHandle = IntPtr.Zero; }
         }
 
         private void UninstallHook()
@@ -943,7 +979,8 @@ namespace CloseToTrayHelper
         private static bool IsPointOnCloseButton(IntPtr topWnd, IntPtr hitWnd, RECT winRect, POINT pt, CachedCloseButton cached)
         {
             // Fast path: cached UIA Close button rect with matching window position/size (zero cross-process IPC).
-            if (cached != null && cached.Hwnd == topWnd && cached.WindowRect.SameAs(winRect))
+            if (cached != null && cached.Hwnd == topWnd && cached.WindowRect.SameAs(winRect)
+                && (DateTime.UtcNow - cached.UpdatedUtc).Duration().TotalSeconds <= 10)
             {
                 if (cached.ButtonRect.Contains(pt.X, pt.Y))
                 {
@@ -1166,6 +1203,47 @@ namespace CloseToTrayHelper
         }
     }
 
+    public enum AudioState { Unknown, Playing, Silent }
+
+    // A probe belongs to exactly one process group. Capture birth times before sampling,
+    // then check them again on consumption so even a recycled PID invalidates silence.
+    internal sealed class AudioSample
+    {
+        private readonly long _started;
+        private readonly Dictionary<int, DateTime> _births = new Dictionary<int, DateTime>();
+        private AudioState _state = AudioState.Unknown;
+
+        internal AudioSample(long started) { _started = started; }
+
+        internal void Measure(HashSet<int> pids, Func<int, DateTime> birth, Func<AudioState> probe)
+        {
+            try
+            {
+                foreach (int pid in pids)
+                {
+                    DateTime created = birth(pid);
+                    if (created == DateTime.MinValue) return;
+                    _births.Add(pid, created);
+                }
+                _state = probe();
+            }
+            catch { _state = AudioState.Unknown; }
+        }
+
+        internal AudioState ForGroup(HashSet<int> pids, Func<int, DateTime> birth, long now)
+        {
+            long age = now - _started;
+            if (age < 0 || age >= 5 * Stopwatch.Frequency || pids.Count == 0 || pids.Count != _births.Count)
+                return AudioState.Unknown;
+            foreach (int pid in pids)
+            {
+                DateTime created;
+                if (!_births.TryGetValue(pid, out created) || birth(pid) != created) return AudioState.Unknown;
+            }
+            return _state;
+        }
+    }
+
     public sealed class RestartInputs
     {
         public bool Enabled;
@@ -1179,7 +1257,7 @@ namespace CloseToTrayHelper
         public int CliQuietSeconds = int.MaxValue;
         public int CliQuietRequiredSeconds;
         public bool FullScreenBusy;
-        public bool MediaPlaying;
+        public AudioState Audio = AudioState.Unknown;
         public bool NoExitSameProcess;
         public double SharedGB = -1;
         public double ThresholdGB;
@@ -1220,9 +1298,10 @@ namespace CloseToTrayHelper
             if (i.CliQuietSeconds < i.CliQuietRequiredSeconds) return "cli-recent";
             if (i.AnyWindowShown) return "window-open";
             if (i.FullScreenBusy) return "full-screen";
-            // Sound from the browser (music, a video, a call) means it is in use without keyboard or mouse input.
-            if (i.MediaPlaying) return "media-playing";
             if (i.IdleSeconds < i.IdleRequiredSeconds) return "not-idle";
+            // Reaching this gate is the only reason to start a Core Audio probe.
+            if (i.Audio == AudioState.Playing) return "media-playing";
+            if (i.Audio != AudioState.Silent) return "audio-unknown";
             return Restart;
         }
 
@@ -1246,6 +1325,7 @@ namespace CloseToTrayHelper
             Func<RestartInputs> baseCase = () =>
             {
                 var b = new RestartInputs();
+                b.Audio = AudioState.Silent;
                 b.Enabled = true;
                 b.BrowserRunning = true;
                 b.WindowCount = 1;
@@ -1283,7 +1363,40 @@ namespace CloseToTrayHelper
             c = baseCase(); c.CliQuietSeconds = 900; check("cli-quiet-boundary-restarts", c, Restart);
             c = baseCase(); c.AnyWindowShown = true; check("window-open", c, "window-open");
             c = baseCase(); c.FullScreenBusy = true; check("full-screen", c, "full-screen");
-            c = baseCase(); c.MediaPlaying = true; check("media-playing", c, "media-playing");
+            c = baseCase(); c.Audio = AudioState.Playing; check("media-playing", c, "media-playing");
+            c = baseCase(); c.Audio = AudioState.Unknown; check("audio-unavailable", c, "audio-unknown");
+            c.Manual = true; check("manual-unknown-audio", c, Restart);
+            c.CliRunning = true; check("manual-unknown-audio-cli-busy", c, "cli-running");
+            c = baseCase(); c.Audio = AudioState.Unknown; c.SharedGB = -1; c.AfterHours = 1;
+            check("uptime-needs-silence", c, "audio-unknown");
+
+            var group = new HashSet<int> { 1, 2 };
+            Func<int, DateTime> birth = pid => now.AddMinutes(-pid);
+            long when = 10 * Stopwatch.Frequency;
+            var sample = new AudioSample(when);
+            sample.Measure(group, birth, () => AudioState.Silent);
+            c = baseCase(); c.Audio = sample.ForGroup(group, birth, when + 5 * Stopwatch.Frequency - 1);
+            check("fresh-silence", c, Restart);
+            c.Audio = sample.ForGroup(group, birth, when + 5 * Stopwatch.Frequency);
+            check("slow-or-expired-silence", c, "audio-unknown");
+            c.Audio = sample.ForGroup(new HashSet<int> { 1, 3 }, birth, when);
+            check("audio-group-changed", c, "audio-unknown");
+            c.Audio = sample.ForGroup(group, pid => now, when);
+            check("audio-pid-recycled", c, "audio-unknown");
+            var active = new AudioSample(when);
+            active.Measure(group, birth, () => AudioState.Playing);
+            c.Audio = active.ForGroup(group, birth, when);
+            check("audio-probe-active", c, "media-playing");
+            var unreadable = new AudioSample(when);
+            unreadable.Measure(group, pid => DateTime.MinValue, () => AudioState.Silent);
+            c.Audio = unreadable.ForGroup(group, birth, when);
+            check("audio-process-unreadable", c, "audio-unknown");
+            var broken = new AudioSample(when);
+            broken.Measure(group, birth, () => { throw new InvalidOperationException(); });
+            c.Audio = broken.ForGroup(group, birth, when);
+            check("audio-probe-failed", c, "audio-unknown");
+            c.SharedGB = 9; warn("warn-when-audio-unknown", c, true);
+
             c = baseCase(); c.WindowCount = 2; check("multi-window", c, "multi-window");
             c = baseCase(); c.Enabled = false; check("off", c, "off");
             c = baseCase(); c.BackoffUntilUtc = now.AddHours(1); check("backoff", c, "backoff");
@@ -1295,7 +1408,7 @@ namespace CloseToTrayHelper
             c = baseCase(); c.Busy = true; check("busy", c, "busy");
             c = baseCase(); c.Manual = true; c.Enabled = false; c.SharedGB = 0.1; c.IdleSeconds = 0; c.AnyWindowShown = true;
             c.CliQuietSeconds = 0; c.FullScreenBusy = true; c.BackoffUntilUtc = now.AddHours(1); c.NoExitSameProcess = true;
-            c.MediaPlaying = true;
+            c.Audio = AudioState.Playing;
             check("manual-overrides-the-automatic-conditions", c, Restart);
             c = baseCase(); c.Manual = true; c.Busy = true; check("manual-waits-when-busy", c, "busy");
             c = baseCase(); c.Manual = true; c.CliRunning = true; check("manual-respects-a-running-cli", c, "cli-running");
@@ -1310,17 +1423,42 @@ namespace CloseToTrayHelper
             c = baseCase(); c.SharedGB = 9; warn("no-warn-when-restarting", c, false);
             c = baseCase(); c.SharedGB = 9; c.IdleSeconds = 60; c.Enabled = false; warn("warn-even-when-off", c, true);
             c = baseCase(); c.SharedGB = 7; c.IdleSeconds = 60; warn("no-warn-below-twice", c, false);
-            c = baseCase(); c.SharedGB = 9; c.MediaPlaying = true; warn("warn-when-high-and-media-playing", c, true);
+            c = baseCase(); c.SharedGB = 9; c.Audio = AudioState.Playing; warn("warn-when-high-and-media-playing", c, true);
             c = baseCase(); c.SharedGB = 9; count++; if (ShouldWarn(c, "audio-check")) failed.Add("no-warn-while-checking-sound");
             c = baseCase(); c.ThresholdGB = 0; c.SharedGB = 9; warn("warn-with-memory-trigger-off", c, true);
             c = baseCase(); c.SharedGB = 9; c.Manual = true; c.CliRunning = true; warn("no-warn-for-manual", c, false);
+            Action<string, bool> verify = (name, ok) => { count++; if (!ok) failed.Add(name); };
+            var one = new IntPtr(1);
+            var two = new IntPtr(2);
+            verify("hook-off", !CloseButtonInterceptor.RegistrationDue(false, IntPtr.Zero, 8, 0));
+            verify("hook-backoff", !CloseButtonInterceptor.RegistrationDue(true, IntPtr.Zero, 4, 5));
+            verify("hook-retry", CloseButtonInterceptor.RegistrationDue(true, IntPtr.Zero, 5, 5));
+            verify("hook-no-duplicate", !CloseButtonInterceptor.RegistrationDue(true, one, 8, 5));
+            const string image = @"C:\fixture\Aside.exe";
+            var recovery = new WindowRecovery(image);
+            verify("start-is-not-recovery", !recovery.Confirmed);
+            verify("window-required", !recovery.Observe(IntPtr.Zero, 1, image));
+            verify("other-install", !recovery.Observe(one, 1, @"C:\other\Aside.exe"));
+            verify("unreadable-image", !recovery.Observe(one, 1, null));
+            recovery.Observe(one, 1, image);
+            recovery.Observe(one, 1, image);
+            recovery.Missing();
+            recovery.Observe(one, 1, image);
+            verify("transient-window", !recovery.Confirmed);
+            recovery.Observe(one, 1, image);
+            recovery.Observe(one, 2, image);
+            verify("changed-owner", !recovery.Confirmed);
+            recovery.Observe(one, 2, image);
+            recovery.Observe(two, 2, image);
+            verify("changed-handle", !recovery.Confirmed);
+            recovery.Observe(two, 2, image);
+            recovery.Observe(two, 2, image.ToLowerInvariant());
+            verify("same-window-recovered", recovery.Confirmed);
             return string.Format("ok={0};cases={1};failed={2}", failed.Count == 0, count, string.Join(",", failed.ToArray()));
         }
     }
 
-    // Whether a process has an audio session that is playing or recording now (Core Audio session API). An automatic
-    // restart would cut off music, a video or a call that runs without keyboard or mouse input. Any failure reads as
-    // "nothing playing", so a broken audio stack never blocks restarts for good.
+    // Check playback and recording. Only a complete enumeration can establish silence.
     public static class AudioActivity
     {
         [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
@@ -1382,61 +1520,52 @@ namespace CloseToTrayHelper
         private const int ClsctxAll = 23;
         private const int AudioSessionStateActive = 1;
 
-        // True when one of the given processes has an active audio session on any active endpoint.
-        public static bool AnyActive(HashSet<int> pids)
+        public static AudioState Probe(HashSet<int> pids)
         {
-            string error;
-            return Probe(pids, out error);
-        }
-
-        // Same, and says why the check could not run ("" when it ran).
-        public static bool Probe(HashSet<int> pids, out string error)
-        {
-            error = "";
-            if (pids == null || pids.Count == 0) return false;
+            if (pids == null || pids.Count == 0) return AudioState.Unknown;
             var held = new List<object>();
             try
             {
                 var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
                 held.Add(enumerator);
                 IMMDeviceCollection devices;
-                if (enumerator.EnumAudioEndpoints(EDataFlowAll, DeviceStateActive, out devices) != 0 || devices == null) return false;
+                if (enumerator.EnumAudioEndpoints(EDataFlowAll, DeviceStateActive, out devices) != 0 || devices == null)
+                    return AudioState.Unknown;
                 held.Add(devices);
                 int deviceCount;
-                if (devices.GetCount(out deviceCount) != 0) return false;
+                if (devices.GetCount(out deviceCount) != 0 || deviceCount < 0) return AudioState.Unknown;
                 Guid managerId = typeof(IAudioSessionManager2).GUID;
                 for (int d = 0; d < deviceCount; d++)
                 {
                     IMMDevice device;
-                    if (devices.Item(d, out device) != 0 || device == null) continue;
+                    if (devices.Item(d, out device) != 0 || device == null) return AudioState.Unknown;
                     held.Add(device);
                     object managerObject;
-                    if (device.Activate(ref managerId, ClsctxAll, IntPtr.Zero, out managerObject) != 0 || managerObject == null) continue;
+                    if (device.Activate(ref managerId, ClsctxAll, IntPtr.Zero, out managerObject) != 0 || managerObject == null)
+                        return AudioState.Unknown;
                     held.Add(managerObject);
                     IAudioSessionEnumerator sessions;
-                    if (((IAudioSessionManager2)managerObject).GetSessionEnumerator(out sessions) != 0 || sessions == null) continue;
+                    if (((IAudioSessionManager2)managerObject).GetSessionEnumerator(out sessions) != 0 || sessions == null)
+                        return AudioState.Unknown;
                     held.Add(sessions);
                     int sessionCount;
-                    if (sessions.GetCount(out sessionCount) != 0) continue;
+                    if (sessions.GetCount(out sessionCount) != 0 || sessionCount < 0) return AudioState.Unknown;
                     for (int s = 0; s < sessionCount; s++)
                     {
                         IAudioSessionControl2 session;
-                        if (sessions.GetSession(s, out session) != 0 || session == null) continue;
+                        if (sessions.GetSession(s, out session) != 0 || session == null) return AudioState.Unknown;
                         held.Add(session);
                         int state;
                         uint pid;
-                        if (session.GetState(out state) != 0 || state != AudioSessionStateActive) continue;
-                        if (session.GetProcessId(out pid) != 0) continue;
-                        if (pids.Contains((int)pid)) return true;
+                        if (session.GetState(out state) != 0 || state < 0 || state > 2) return AudioState.Unknown;
+                        if (state != AudioSessionStateActive) continue;
+                        if (session.GetProcessId(out pid) != 0) return AudioState.Unknown;
+                        if (pids.Contains((int)pid)) return AudioState.Playing;
                     }
                 }
-                return false;
+                return AudioState.Silent;
             }
-            catch (Exception ex)
-            {
-                error = ex.GetType().Name;
-                return false;
-            }
+            catch { return AudioState.Unknown; }
             finally
             {
                 for (int n = held.Count - 1; n >= 0; n--)
@@ -1488,8 +1617,54 @@ namespace CloseToTrayHelper
         }
     }
 
+    // Only the UI thread examines the window list. The restart worker reads
+    // the confirmation flag and keeps the stop guard until a bounded deadline.
+    internal sealed class WindowRecovery
+    {
+        private readonly string _exe;
+        private IntPtr _window;
+        private int _pid;
+        private int _observations;
+        public volatile bool Confirmed;
+
+        public WindowRecovery(string exe) { _exe = exe; }
+
+        public bool Observe(IntPtr window, int pid, string image)
+        {
+            if (window == IntPtr.Zero || pid <= 0 || string.IsNullOrEmpty(image)
+                || !string.Equals(image, _exe, StringComparison.OrdinalIgnoreCase)) return false;
+            if (window != _window || pid != _pid) _observations = 0;
+            _window = window;
+            _pid = pid;
+            // Three consecutive timer scans exclude a launcher or short-lived splash.
+            if (++_observations >= 3) Confirmed = true;
+            return true;
+        }
+
+        public void Missing() { _observations = 0; }
+
+        private bool ObserveOwner(IntPtr window)
+        {
+            uint pid;
+            NativeMethods.GetWindowThreadProcessId(window, out pid);
+            return pid != 0 && Observe(window, (int)pid, NativeMethods.ImagePath((int)pid));
+        }
+
+        public void Scan(List<IntPtr> candidates)
+        {
+            if (Confirmed) return;
+            // Restored windows may exchange z-order while still loading.
+            if (_observations > 0 && candidates.Contains(_window) && ObserveOwner(_window)) return;
+            foreach (var h in candidates) if (ObserveOwner(h)) return;
+            Missing();
+        }
+    }
+
     public sealed class AsideTrayContext : ApplicationContext
     {
+        private const string TIP_HOOK_FAILED = "\ub2eb\uae30 \uc228\uae40 \uaebc\uc9d0 \u00b7 5\ucd08\ub9c8\ub2e4 \uc7ac\uc2dc\ub3c4 \uc911";
+        private const string HOOK_WARNING = "\ub2eb\uae30 \ubc84\ud2bc\uc744 \uac10\uc9c0\ud558\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4. \ucc3d\uc744 \ub2eb\uc9c0 \ub9d0\uace0 \ucd5c\uc18c\ud654\ud558\uc138\uc694. 5\ucd08\ub9c8\ub2e4 \ub2e4\uc2dc \uc2dc\ub3c4\ud569\ub2c8\ub2e4.";
+        private bool _hookUnavailable;
         private const string APP_TITLE = "\ud2b8\ub808\uc774 \ub3c4\uc6b0\ubbf8";
         private const string TIP_HIDDEN = "\ud2b8\ub808\uc774 \ub3c4\uc6b0\ubbf8 (\ube0c\ub77c\uc6b0\uc800 \uc228\uae40 \u00b7 \ud074\ub9ad\ud574 \uc5f4\uae30)";
         private const string TIP_VISIBLE = "\ud2b8\ub808\uc774 \ub3c4\uc6b0\ubbf8 (\ucc3d \uc5f4\ub9bc \u00b7 \ucd5c\uc18c\ud654 \uc2dc \uc228\uae40)";
@@ -1529,7 +1704,6 @@ namespace CloseToTrayHelper
         private const int CLI_QUIET_SECONDS = 900;
         private const int RELAUNCH_SETTLE_MS = 30000;
         private const int SESSION_END_CONFIRM_MS = 5000;
-        private const int AUDIO_RESULT_FRESH_MS = 5000;
         private const int KIND_OTHER = 0;
         private const int KIND_BROWSER = 1;
         private const int KIND_CLI = 2;
@@ -1590,7 +1764,9 @@ namespace CloseToTrayHelper
         private DateTime _lastBalloonUtc = DateTime.MinValue;
         private long _backoffUntilTicks = 0;
         private long _rehideUntilTicks = 0;
+        private volatile string _rehideExe;
         private long _relaunchedTicks = 0;
+        private volatile WindowRecovery _recovery;
         private double _lastSharedGB = -1;
         private string _lastDecision = "";
         private string _lastRestartResult = "";
@@ -1605,8 +1781,7 @@ namespace CloseToTrayHelper
         private volatile int _noExitMainPid = 0;
         private long _noExitMainStartTicks = 0;
         private int _audioProbeRunning = 0;
-        private long _audioResultTicks = 0;
-        private volatile bool _audioResultPlaying = false;
+        private AudioSample _audioResult;
         private int _uiSignals = 0;
 
         public AsideTrayContext(
@@ -1770,6 +1945,7 @@ namespace CloseToTrayHelper
         private void HideWindowFromCloseClick(IntPtr hwnd)
         {
             if (_cleanedUp || hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd)) return;
+            if (!_closeToTray || !IsCandidateAsideWindow(hwnd, GetAsideBrowserPids())) return;
             _suppressHideUntilUtc = DateTime.MinValue;
             ApplyHide(hwnd, _mode);
             UpdateTooltip(true);
@@ -2095,13 +2271,26 @@ namespace CloseToTrayHelper
             if (_closeInterceptor != null)
             {
                 _closeInterceptor.Enabled = _closeToTray;
+                CheckCloseHook();
             }
             SavePrefs();
+        }
+
+        private void CheckCloseHook()
+        {
+            if (_closeInterceptor == null) return;
+            _closeInterceptor.EnsureHook();
+            bool failed = _closeToTray && !_closeInterceptor.IsHookActive;
+            if (failed && !_hookUnavailable) ShowBalloon(HOOK_WARNING);
+            _hookUnavailable = failed;
+            _miCloseToTray.Checked = _closeToTray && _closeInterceptor.IsHookActive;
+            _miCloseToTray.Text = failed ? MENU_CLOSE_TO_TRAY + " (\uac10\uc9c0 \uc2e4\ud328 \u00b7 \ud074\ub9ad\ud558\uba74 \ub054)" : MENU_CLOSE_TO_TRAY;
         }
 
         private void Reconcile()
         {
             if (_cleanedUp) return;
+            CheckCloseHook();
 
             // Requests from the other threads first, so a prompt window is shown before a pending exit. Balloons are
             // dropped when the helper is about to exit: the icon goes with it, and they would promise a reopen that an
@@ -2133,6 +2322,11 @@ namespace CloseToTrayHelper
             var pids = GetAsideBrowserPids();
             var wins = EnumAsideMainWindows(pids);
             var now = DateTime.UtcNow;
+
+            // Include windows minimized or hidden by this helper after a launch.
+            // An unrelated application or a different installation cannot confirm it.
+            var recovery = _recovery;
+            if (recovery != null) recovery.Scan(wins);
 
             // After a memory restart of a browser that was in the tray, put its new windows back for a short
             // while: the browser restores them at normal size. Opening the browser from the tray (Show) ends this
@@ -2206,9 +2400,11 @@ namespace CloseToTrayHelper
                         _rehideCounts.TryGetValue(h, out done);
                         if (done < 2)
                         {
-                            _rehideCounts[h] = done + 1;
                             uint winPid, fgPid;
                             NativeMethods.GetWindowThreadProcessId(h, out winPid);
+                            if (!string.Equals(_rehideExe, NativeMethods.ImagePath((int)winPid),
+                                               StringComparison.OrdinalIgnoreCase)) continue;
+                            _rehideCounts[h] = done + 1;
                             NativeMethods.GetWindowThreadProcessId(NativeMethods.GetForegroundWindow(), out fgPid);
                             int cmd = fgPid != 0 && fgPid == winPid ? NativeMethods.SW_MINIMIZE : NativeMethods.SW_SHOWMINNOACTIVE;
                             NativeMethods.ShowWindowAsync(h, cmd);
@@ -2230,7 +2426,8 @@ namespace CloseToTrayHelper
         {
             if (_tray == null) return;
             string tip;
-            if (!asideRunning) tip = TIP_STOPPED;
+            if (_hookUnavailable) tip = TIP_HOOK_FAILED;
+            else if (!asideRunning) tip = TIP_STOPPED;
             else if (_hidden.Count > 0) tip = TIP_HIDDEN;
             else tip = TIP_VISIBLE;
             if (_tray.Text != tip) _tray.Text = tip;
@@ -2244,7 +2441,7 @@ namespace CloseToTrayHelper
             _miStart.Enabled = !running && !_launchingAside;
             _miModeDel.Checked = (_mode == HideMode.DeleteTab);
             _miModeHide.Checked = (_mode == HideMode.HideWindow);
-            _miCloseToTray.Checked = _closeToTray;
+            CheckCloseHook();
             _miStartup.Checked = IsStartupInstalled();
             _miAutoStart.Checked = _autoStartAside;
             _miAutoRestart.Checked = _autoRestart;
@@ -2261,7 +2458,28 @@ namespace CloseToTrayHelper
 
         private bool IsStartupInstalled()
         {
-            return !string.IsNullOrEmpty(_startupDir) && File.Exists(GetStartupShortcutPath());
+            if (string.IsNullOrEmpty(_startupDir)) return false;
+            string lnk = GetStartupShortcutPath();
+            if (!File.Exists(lnk)) return false;
+            object shell = null, shortcut = null;
+            try
+            {
+                if ((File.GetAttributes(lnk) & FileAttributes.ReparsePoint) != 0) return false;
+                Type t = Type.GetTypeFromProgID("WScript.Shell");
+                shell = Activator.CreateInstance(t);
+                shortcut = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
+                var get = System.Reflection.BindingFlags.GetProperty;
+                string target = (string)shortcut.GetType().InvokeMember("TargetPath", get, null, shortcut, null);
+                string args = (string)shortcut.GetType().InvokeMember("Arguments", get, null, shortcut, null);
+                return string.Equals(target, Path.Combine(Environment.SystemDirectory, "wscript.exe"), StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(args, "//B //Nologo \"" + _launcherVbs + "\"", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+            finally
+            {
+                if (shortcut != null) Marshal.ReleaseComObject(shortcut);
+                if (shell != null) Marshal.ReleaseComObject(shell);
+            }
         }
 
         private void ToggleStartupShortcut()
@@ -2271,6 +2489,11 @@ namespace CloseToTrayHelper
                 string lnk = GetStartupShortcutPath();
                 if (File.Exists(lnk))
                 {
+                    if (!IsStartupInstalled())
+                    {
+                        ShowBalloon("\ub2e4\ub978 \uc2dc\uc791 \ubc14\ub85c\uac00\uae30\uac00 \uc788\uc5b4 \ubcc0\uacbd\ud558\uc9c0 \uc54a\uc558\uc2b5\ub2c8\ub2e4.");
+                        return;
+                    }
                     File.Delete(lnk);
                 }
                 else if (!string.IsNullOrEmpty(_launcherVbs) && File.Exists(_launcherVbs))
@@ -2384,20 +2607,18 @@ namespace CloseToTrayHelper
             inputs.BackoffUntilUtc = new DateTime(Interlocked.Read(ref _backoffUntilTicks), DateTimeKind.Utc);
 
             string decision = RestartPolicy.Decide(inputs);
-            if (decision == RestartPolicy.Restart && !manual)
+            if (decision == "audio-unknown" && !manual)
             {
-                // Sound from the browser is asked for only now, when it can change the decision, and on another
-                // thread (this one also serves the mouse hook). A fresh answer decides; otherwise the probe starts
-                // and its answer runs this check again.
-                long age = now.Ticks - Interlocked.Read(ref _audioResultTicks);
-                if (age >= 0 && age < TimeSpan.FromMilliseconds(AUDIO_RESULT_FRESH_MS).Ticks)
+                // Consume a result once. A failed, late or mismatched probe defers the restart
+                // until a later policy interval instead of immediately starting another worker.
+                var sample = Interlocked.Exchange(ref _audioResult, null);
+                if (sample != null)
                 {
-                    inputs.MediaPlaying = _audioResultPlaying;
+                    inputs.Audio = sample.ForGroup(pids, NativeMethods.ProcessStartUtc, Stopwatch.GetTimestamp());
                     decision = RestartPolicy.Decide(inputs);
                 }
-                else
+                else if (StartAudioProbe(pids))
                 {
-                    StartAudioProbe(pids);
                     decision = "audio-check";
                 }
             }
@@ -2426,33 +2647,30 @@ namespace CloseToTrayHelper
 
         // Asks Core Audio on a background thread whether the browser plays or records sound, one probe at a time.
         // The answer is kept with its time and announced to the UI thread, which then runs the policy check again.
-        private void StartAudioProbe(HashSet<int> pids)
+        private bool StartAudioProbe(HashSet<int> pids)
         {
             var copy = new HashSet<int>(pids);   // before the flag: a failure here must not leave it set
-            if (Interlocked.CompareExchange(ref _audioProbeRunning, 1, 0) != 0) return;
+            if (Interlocked.CompareExchange(ref _audioProbeRunning, 1, 0) != 0) return false;
             try
             {
+                var sample = new AudioSample(Stopwatch.GetTimestamp());
                 var probe = new Thread(() =>
                 {
-                    bool playing = false;
-                    try { playing = AudioActivity.AnyActive(copy); }
-                    catch { playing = false; }
-                    finally
-                    {
-                        _audioResultPlaying = playing;
-                        Interlocked.Exchange(ref _audioResultTicks, DateTime.UtcNow.Ticks);
-                        Interlocked.Exchange(ref _audioProbeRunning, 0);
-                        AddSignal(SIGNAL_AUDIO_DONE);
-                    }
+                    sample.Measure(copy, NativeMethods.ProcessStartUtc, () => AudioActivity.Probe(copy));
+                    Interlocked.Exchange(ref _audioResult, sample);
+                    Interlocked.Exchange(ref _audioProbeRunning, 0);
+                    AddSignal(SIGNAL_AUDIO_DONE);
                 });
                 probe.IsBackground = true;
                 probe.Name = "AudioProbe";
                 probe.SetApartmentState(ApartmentState.MTA);
                 probe.Start();
+                return true;
             }
             catch
             {
                 Interlocked.Exchange(ref _audioProbeRunning, 0);
+                return false;
             }
         }
 
@@ -2477,9 +2695,9 @@ namespace CloseToTrayHelper
             // The sound probe answered: check the policy again in this pass.
             if ((signals & SIGNAL_AUDIO_DONE) != 0) _lastPolicyCheckUtc = DateTime.MinValue;
             if ((signals & SIGNAL_SHOW_FOR_PROMPT) != 0) ShowAllAsideWindows();
-            if ((signals & SIGNAL_BALLOON_PROMPT) != 0) ShowBalloon(BALLOON_PROMPT);
+            if ((signals & SIGNAL_BALLOON_FAILED) != 0) ShowBalloon(BALLOON_FAILED);
+            else if ((signals & SIGNAL_BALLOON_PROMPT) != 0) ShowBalloon(BALLOON_PROMPT);
             else if ((signals & SIGNAL_BALLOON_NO_EXIT) != 0) ShowBalloon(BALLOON_NO_EXIT);
-            else if ((signals & SIGNAL_BALLOON_FAILED) != 0) ShowBalloon(BALLOON_FAILED);
         }
 
         // The browser process that owns the given window(s); 0 when unknown.
@@ -2570,7 +2788,7 @@ namespace CloseToTrayHelper
             // hook), so the browser saves its session and exits on its own.
             foreach (var h in targets)
             {
-                if (NativeMethods.IsWindow(h)) NativeMethods.PostMessage(h, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                if (IsCandidateAsideWindow(h, mainOnly)) NativeMethods.PostMessage(h, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
             }
         }
 
@@ -2630,7 +2848,7 @@ namespace CloseToTrayHelper
                     Interlocked.Exchange(ref _noExitMainStartTicks, mainStartTicks);
                     _noExitMainPid = mainPid;
                     result = Relaunch(exe, false) ? "no-exit" : "relaunch-failed";
-                    AddSignal(SIGNAL_BALLOON_NO_EXIT);
+                    if (result == "no-exit") AddSignal(SIGNAL_BALLOON_NO_EXIT);
                     SetBackoff(BACKOFF_FAILED);
                 }
             }
@@ -2661,14 +2879,20 @@ namespace CloseToTrayHelper
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < PROMPT_WAIT_MS)
             {
-                if (WaitExit(mainHandle, 1000)) return PROMPT_EXITED;
+                if (WaitExit(mainHandle, 1000))
+                {
+                    _restartCritical = true;
+                    return PROMPT_EXITED;
+                }
                 if (CountBrowserWindows(mainOnly) == 0)
                 {
                     _restartCritical = true;
                     return WaitExit(mainHandle, SLOW_EXIT_WAIT_MS) ? PROMPT_EXITED : PROMPT_WINDOWS_GONE;
                 }
             }
-            return WaitExit(mainHandle, 0) ? PROMPT_EXITED : PROMPT_STILL_OPEN;
+            if (!WaitExit(mainHandle, 0)) return PROMPT_STILL_OPEN;
+            _restartCritical = true;
+            return PROMPT_EXITED;
         }
 
         // True when Windows is signing out or shutting down. A query to end the session can still be cancelled, so
@@ -2710,6 +2934,7 @@ namespace CloseToTrayHelper
             }
             for (int attempt = 0; attempt < 2; attempt++)
             {
+                if (SessionIsEnding()) return false;
                 try
                 {
                     var psi = new ProcessStartInfo();
@@ -2720,17 +2945,38 @@ namespace CloseToTrayHelper
                     // Mark the relaunch before starting (settle time, rehide grace), so even a fast window is caught,
                     // and undo the mark when starting fails, so the Start item works again at once.
                     long startTicks = DateTime.UtcNow.Ticks;
+                    _rehideExe = exe;
                     Interlocked.Exchange(ref _relaunchedTicks, startTicks);
                     Interlocked.Exchange(ref _rehideUntilTicks, rehideAfter ? startTicks + TimeSpan.FromMilliseconds(REHIDE_GRACE_MS).Ticks : 0);
                     using (Process.Start(psi)) { }
-                    return true;
                 }
                 catch
                 {
                     Interlocked.Exchange(ref _relaunchedTicks, 0);
                     Interlocked.Exchange(ref _rehideUntilTicks, 0);
-                    Thread.Sleep(2000);
+                    if (attempt == 0) Thread.Sleep(2000);
+                    continue;
                 }
+                // Only retry a rejected start. A slow but accepted start must not
+                // spawn a second browser or earn a successful restart cooldown.
+                var recovery = new WindowRecovery(exe);
+                _recovery = recovery;
+                try
+                {
+                    var wait = Stopwatch.StartNew();
+                    while (wait.ElapsedMilliseconds < RELAUNCH_SETTLE_MS && !_sessionEnded)
+                    {
+                        if (recovery.Confirmed) return true;
+                        Thread.Sleep(100);
+                    }
+                }
+                finally
+                {
+                    _recovery = null;
+                }
+                Interlocked.Exchange(ref _rehideUntilTicks, 0);
+                Interlocked.Exchange(ref _relaunchedTicks, 0);
+                break;
             }
             AddSignal(SIGNAL_BALLOON_FAILED);
             return false;
@@ -2955,6 +3201,7 @@ namespace CloseToTrayHelper
         // Never moves the user's mouse cursor or calls SendInput.
         public static string RunCloseInterceptTest()
         {
+            bool recoveryOk = false;
             bool hookInstalled = false;
             bool hookUnhooked = false;
             bool uiaCloseFound = false;
@@ -2986,6 +3233,19 @@ namespace CloseToTrayHelper
                 f1.TopMost = true;
                 f1.Show();
                 PumpEvents(80);
+
+                // Exercise the production owner/path check on a real disposable
+                // window. No browser is closed, launched, or inspected here.
+                using (var self = Process.GetCurrentProcess())
+                {
+                    var recovery = new WindowRecovery(NativeMethods.ImagePath(self.Id));
+                    var windows = new List<IntPtr> { f1.Handle };
+                    recovery.Scan(windows);
+                    recovery.Scan(windows);
+                    bool early = recovery.Confirmed;
+                    recovery.Scan(windows);
+                    recoveryOk = !early && recovery.Confirmed;
+                }
 
                 interceptor.Enabled = true;
                 hookInstalled = interceptor.IsHookActive;
@@ -3099,10 +3359,10 @@ namespace CloseToTrayHelper
             }
 
             return string.Format(
-                "hook_installed={0};hook_unhooked={1};uia_close_found={2};htclose_matched={3};single_intercepted={4};paired_up_swallowed={5};htclose_fallback_intercepted={6};client_passed={7};occluded_passed={8};multi_passed={9};disabled_passed={10}",
+                "hook_installed={0};hook_unhooked={1};uia_close_found={2};htclose_matched={3};single_intercepted={4};paired_up_swallowed={5};htclose_fallback_intercepted={6};client_passed={7};occluded_passed={8};multi_passed={9};disabled_passed={10};window_recovery={11}",
                 hookInstalled, hookUnhooked, uiaCloseFound, htCloseMatched,
                 singleIntercepted, pairedUpSwallowed, htCloseFallbackIntercepted,
-                clientPassed, occludedPassed, multiPassed, disabledPassed);
+                clientPassed, occludedPassed, multiPassed, disabledPassed, recoveryOk);
         }
 
         public static string RunSelfTest(string asideExe)
@@ -3118,7 +3378,7 @@ namespace CloseToTrayHelper
                 tbReady = tb.EnsureReady(out changed);
             }
             uint ipcMsg = NativeMethods.RegisterWindowMessage(AsideIpc.IpcMessageName);
-            int maxTipLen = Math.Max(TIP_HIDDEN.Length, Math.Max(TIP_VISIBLE.Length, TIP_STOPPED.Length));
+            int maxTipLen = Math.Max(TIP_HOOK_FAILED.Length, Math.Max(TIP_HIDDEN.Length, Math.Max(TIP_VISIBLE.Length, TIP_STOPPED.Length)));
             string closeDiag = RunCloseInterceptTest();
             return string.Format(
                 "icon_ok={0};shell_tray={1};taskbar_ready={2};ipc_msg={3};tip_len={4};{5}",
@@ -3215,7 +3475,8 @@ if ($SelfTest) {
         $kv['client_passed'] -eq 'True' -and
         $kv['occluded_passed'] -eq 'True' -and
         $kv['multi_passed'] -eq 'True' -and
-        $kv['disabled_passed'] -eq 'True'
+        $kv['disabled_passed'] -eq 'True' -and
+        $kv['window_recovery'] -eq 'True'
     )
     $ok = ([bool]($kv['ipc_msg'] -eq 'True') -and [int]$kv['tip_len'] -le 63 -and (Test-Path -LiteralPath $LauncherVbs -PathType Leaf) -and $closeOk -and $policyOk)
     $res = [ordered]@{
@@ -3228,6 +3489,7 @@ if ($SelfTest) {
         restart_after_hours = [double]$prefs.restartAfterHours
         restart_idle_minutes = [int]$prefs.restartIdleMinutes
         restart_policy_ok = $policyOk
+        window_recovery = ($kv['window_recovery'] -eq 'True')
         aside_exe = $ResolvedAsideExe
         aside_exe_found = ([bool]$ResolvedAsideExe -and (Test-Path -LiteralPath $ResolvedAsideExe -PathType Leaf))
         aside_up_found = (Test-Path -LiteralPath $AsideUpScript -PathType Leaf)
@@ -3238,7 +3500,7 @@ if ($SelfTest) {
         ipc_msg_registered = ($kv['ipc_msg'] -eq 'True')
         tooltip_max_len = [int]$kv['tip_len']
         apartment_state = [System.Threading.Thread]::CurrentThread.ApartmentState.ToString()
-        startup_installed = (Test-Path -LiteralPath (Get-StartupShortcutPath $StartupDir) -PathType Leaf)
+        startup_installed = (Test-OwnStartupShortcut (Get-StartupShortcutPath $StartupDir))
         close_intercept = [ordered]@{
             hook_installed = ($kv['hook_installed'] -eq 'True')
             hook_unhooked = ($kv['hook_unhooked'] -eq 'True')

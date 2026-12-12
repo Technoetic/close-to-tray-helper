@@ -93,6 +93,7 @@ class TestCloseToTray(unittest.TestCase):
             self.assertEqual(proc1.returncode, 0, proc1.stderr or proc1.stdout)
             data1 = json.loads(proc1.stdout.strip())
             self.assertTrue(data1["self_test_ok"])
+            self.assertTrue(data1["window_recovery"])
             self.assertEqual(data1["mode"], "HideWindow")
             self.assertFalse(data1["close_to_tray"])
             self.assertTrue(data1["launcher_found"])
@@ -164,7 +165,7 @@ class TestCloseToTray(unittest.TestCase):
             self.assertEqual(data["action"], "policy-test")
             self.assertTrue(data["ok"], data["failed"])
             self.assertEqual(data["failed"], "")
-            self.assertGreaterEqual(data["cases"], 37)
+            self.assertGreaterEqual(data["cases"], 62)
             prefs = data["prefs"]
             self.assertEqual(
                 (prefs["auto_restart"], float(prefs["restart_at_gb"]), float(prefs["restart_after_hours"]), int(prefs["restart_idle_minutes"])),
@@ -247,25 +248,26 @@ class TestCloseToTray(unittest.TestCase):
         # Static source check of the restart guards added after the second review.
         text = TRAY_PS1.read_text(encoding="ascii")
         # Sound is asked for only when everything else says restart, off the UI thread; its answer re-runs the check.
-        self.assertIn("StartAudioProbe(pids);", text)
-        self.assertIn("inputs.MediaPlaying = _audioResultPlaying;", text)
+        self.assertIn("else if (StartAudioProbe(pids))", text)
+        self.assertIn("inputs.Audio = sample.ForGroup(pids, NativeMethods.ProcessStartUtc, Stopwatch.GetTimestamp());", text)
         self.assertIn("if ((signals & SIGNAL_AUDIO_DONE) != 0) _lastPolicyCheckUtc = DateTime.MinValue;", text)
         self.assertIn("probe.SetApartmentState(ApartmentState.MTA);", text)
-        self.assertNotIn("AudioActivity.AnyActive(pids)", text)
+        self.assertNotIn("AudioActivity.AnyActive(", text)
         # The restart thread counts every window of the main process, visible or hidden (also one opened during
         # the wait), and the policy refuses a restart while more than one exists.
         self.assertIn("if (!exited && CountBrowserWindows(mainOnly) > 0)", text)
         self.assertIn("if (CountBrowserWindows(mainOnly) == 0)", text)
         # Exactly one call into Core Audio, inside the probe thread; the copy comes before the one-probe flag; the
         # probe is asked for only after Decide has said restart; nothing waits for the probe thread.
-        self.assertEqual(text.count("AudioActivity.AnyActive("), 1)
-        self.assertIn("try { playing = AudioActivity.AnyActive(copy); }", text)
+        self.assertEqual(text.count("AudioActivity.Probe("), 1)
+        self.assertIn("sample.Measure(copy, NativeMethods.ProcessStartUtc, () => AudioActivity.Probe(copy));", text)
         self.assertRegex(text, r"var copy = new HashSet<int>\(pids\);[^\n]*\n\s+"
-                               r"if \(Interlocked\.CompareExchange\(ref _audioProbeRunning, 1, 0\) != 0\) return;")
+                               r"if \(Interlocked\.CompareExchange\(ref _audioProbeRunning, 1, 0\) != 0\) return false;")
         self.assertRegex(text, r"string decision = RestartPolicy\.Decide\(inputs\);\s+"
-                               r"if \(decision == RestartPolicy\.Restart && !manual\)")
+                               r'if \(decision == "audio-unknown" && !manual\)')
         self.assertNotIn("probe.Join(", text)
-        self.assertIn("if (i.MediaPlaying) return \"media-playing\";", text)
+        self.assertIn('if (i.Audio == AudioState.Playing) return "media-playing";', text)
+        self.assertIn('if (i.Audio != AudioState.Silent) return "audio-unknown";', text)
         self.assertIn("inputs.WindowCount = wins.Count == 0 ? 0 : Math.Max(wins.Count, CountBrowserWindows(pids));", text)
         self.assertIn("if (c.cb < size) return -1;", text)
         # The helper's own start counts as CLI activity: in the constructor, not only where a CLI process is seen.
@@ -277,6 +279,24 @@ class TestCloseToTray(unittest.TestCase):
         self.assertIn("SystemEvents.SessionEnded += OnSessionEnded;", text)
         self.assertIn("_miExit.Enabled = !_restartCritical && !_exitPending;", text)
         self.assertNotIn("_sessionEnding = true", text)
+
+    def test_recovery_requires_a_window_before_success(self) -> None:
+        text = TRAY_PS1.read_text(encoding="ascii")
+        launch = text.split("private bool Relaunch(", 1)[1].split("private static int CountBrowserWindows(", 1)[0]
+        self.assertLess(launch.index("Process.Start(psi)"), launch.index("if (recovery.Confirmed) return true;"))
+        self.assertEqual(launch.count("return true;"), 1)
+        self.assertIn("wait.ElapsedMilliseconds < RELAUNCH_SETTLE_MS", launch)
+        self.assertIn("if (recovery != null) recovery.Scan(wins);", text)
+        self.assertIn("Observe(window, (int)pid, NativeMethods.ImagePath((int)pid))", text)
+        self.assertIn('if (result == "no-exit") AddSignal(SIGNAL_BALLOON_NO_EXIT);', text)
+
+    def test_failed_hook_is_visible_and_retried_on_the_ui_timer(self) -> None:
+        text = TRAY_PS1.read_text(encoding="ascii")
+        self.assertIn("_miCloseToTray.Checked = _closeToTray && _closeInterceptor.IsHookActive;", text)
+        self.assertIn("if (failed && !_hookUnavailable) ShowBalloon(HOOK_WARNING);", text)
+        self.assertIn("if (_hookUnavailable) tip = TIP_HOOK_FAILED;", text)
+        self.assertRegex(text, r"private void Reconcile\(\)\s+\{\s+if \(_cleanedUp\) return;\s+CheckCloseHook\(\);")
+        self.assertIn("if (!RegistrationDue(_enabled, _hookHandle, now, _retryHookAt)) return;", text)
 
     def test_restart_is_not_read_as_restart_browser(self) -> None:
         # PowerShell accepts a unique prefix of a parameter name; -Restart must not close the browser. The parameter
@@ -321,6 +341,20 @@ class TestCloseToTray(unittest.TestCase):
             self.assertIn("wscript.exe", chk.stdout.lower())
             self.assertIn("close-to-tray-launch.vbs", chk.stdout.lower())
             self.assertTrue(chk.stdout.strip().endswith("|,0"), chk.stdout)
+
+            # Another installation cannot overwrite or remove this shortcut.
+            other = pathlib.Path(td) / "other copy"
+            other.mkdir()
+            script = other / TRAY_PS1.name
+            script.write_bytes(TRAY_PS1.read_bytes())
+            (other / "close-to-tray-launch.vbs").write_text("' fixture", encoding="ascii")
+            original = lnk.read_bytes()
+            refused = _run_ps(["-File", str(script), "-InstallStartup", "-Json", "-StartupDir", td])
+            self.assertNotEqual(refused.returncode, 0)
+            preserved = _run_ps(["-File", str(script), "-UninstallStartup", "-Json", "-StartupDir", td])
+            self.assertEqual(preserved.returncode, 0, preserved.stderr)
+            self.assertFalse(json.loads(preserved.stdout)["removed"])
+            self.assertEqual(lnk.read_bytes(), original)
 
             uninst = _run_ps([
                 "-File", str(TRAY_PS1),

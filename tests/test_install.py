@@ -99,6 +99,27 @@ class TestBundleInstall(unittest.TestCase):
     def uninstall(self, *args, batch_path=None, error_file=None, cwd=None):
         return self._run_cmd(batch_path or (self.package / "uninstall.cmd"), *args, error_file=error_file, cwd=cwd)
 
+    def powershell(self, code, **env):
+        return subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+             "$ErrorActionPreference='Stop'; " + code],
+            cwd=self.root, env=dict(self.env, **env), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=30,
+        )
+
+    def make_shortcut(self, app):
+        shortcut = self.startup / "Close To Tray Helper.lnk"
+        result = self.powershell(r"""
+            $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TEST_LINK)
+            $sc.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
+            $sc.Arguments = '//B //Nologo "{0}"' -f $env:TEST_LAUNCHER
+            $sc.WorkingDirectory = Split-Path -Parent $env:TEST_LAUNCHER
+            $sc.Save()
+        """, TEST_LINK=str(shortcut), TEST_LAUNCHER=str(app / "close-to-tray-launch.vbs"))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(shortcut.is_file())
+        return shortcut
+
     def assert_payloads(self, app, skills):
         for name in APP_FILES:
             self.assertEqual((app / name).read_bytes(), (self.package / name).read_bytes())
@@ -221,8 +242,7 @@ class TestBundleInstall(unittest.TestCase):
         self.install("-AllHosts")
         prefs = self.app.parent / "prefs.json"
         prefs.write_text('{"mode":"DeleteTab"}', encoding="utf-8")
-        shortcut = self.startup / "Close To Tray Helper.lnk"
-        shortcut.write_bytes(b"stub-lnk")
+        shortcut = self.make_shortcut(self.app)
         extra = self.skills[1] / "my-notes.txt"
         extra.write_bytes(b"keep my file")
 
@@ -243,6 +263,121 @@ class TestBundleInstall(unittest.TestCase):
         self.assertEqual(extra.read_bytes(), b"keep my file")
         self.assertFalse((self.skills[1] / "SKILL.md").exists())
         self.assertFalse((self.skills[2]).exists())
+
+    @unittest.skipIf(LIVE_HELPER, "live helper in this session")
+    def test_custom_uninstaller_remembers_skills_and_preserves_other_install(self):
+        self.install("-AllHosts")
+        prefs = self.app.parent / "prefs.json"
+        prefs.write_bytes(b"keep preferences")
+        shortcut = self.make_shortcut(self.app)
+        before, link = self.installed_files(), shortcut.read_bytes()
+        app = self.app.parent / "custom [2]"
+        skills = self.profile / "other skills"
+        self.install("-AppDir", app, "-SkillsDir", skills)
+        self.install("-AppDir", app, "-AppOnly")
+        self.uninstall("-StartupDir", self.startup, batch_path=app / "uninstall.cmd", cwd=app)
+        self.assertFalse(app.exists())
+        self.assertFalse((skills / "aside-repl").exists())
+        self.assertEqual(self.installed_files(), before)
+        self.assertEqual(shortcut.read_bytes(), link)
+        self.assertEqual(prefs.read_bytes(), b"keep preferences")
+
+    @unittest.skipIf(LIVE_HELPER, "live helper in this session")
+    def test_unmanaged_directory_never_removes_anything_else(self):
+        self.install("-AllHosts")
+        shortcut = self.make_shortcut(self.app)
+        before, link = self.installed_files(), shortcut.read_bytes()
+        wrong = self.profile / "wrong"
+        wrong.mkdir()
+        self.uninstall("-AppDir", wrong, "-StartupDir", self.startup, "-Force")
+        self.assertEqual(self.installed_files(), before)
+        self.assertEqual(shortcut.read_bytes(), link)
+
+    @unittest.skipIf(LIVE_HELPER, "live helper in this session")
+    def test_copied_app_manifest_and_shared_skills_rejected(self):
+        self.install("-AllHosts")
+        before = self.installed_files()
+        other = self.profile / "other"
+        self.install("-AppDir", other, "-AllHosts", error_file="different installation")
+        self.assertFalse(other.exists())
+        shutil.copytree(self.app, other)
+        self.uninstall("-StartupDir", self.startup, "-Force", batch_path=other / "uninstall.cmd",
+                       error_file="different installation")
+        self.assertEqual(self.installed_files(), before)
+
+    @unittest.skipIf(LIVE_HELPER, "live helper in this session")
+    def test_force_does_not_authorize_paths_outside_the_payload(self):
+        self.install("-AppOnly")
+        extra = self.app.parent / "keep.txt"
+        extra.write_bytes(b"private")
+        manifest = self.app / ".close-to-tray-bundle.json"
+        state = json.loads(manifest.read_text(encoding="utf-8"))
+        state["files"][r"..\keep.txt"] = [hashlib.sha256(extra.read_bytes()).hexdigest()]
+        manifest.write_text(json.dumps(state), encoding="utf-8")
+        self.uninstall("-StartupDir", self.startup, "-Force", error_file="Invalid file")
+        self.assertEqual(extra.read_bytes(), b"private")
+        self.assert_payloads(self.app, [])
+
+    @unittest.skipIf(LIVE_HELPER, "live helper in this session")
+    def test_force_revalidates_changes_after_preflight(self):
+        self.install("-AppOnly")
+        result = self.powershell("""
+            . $env:TEST_SCRIPT -Force
+            $app = $env:TEST_APP
+            $plan = New-UninstallPlan 'app' $app
+            [IO.File]::WriteAllText((Join-Path $app 'LICENSE'), 'edited while waiting')
+            Invoke-UninstallPlan $plan
+        """, TEST_SCRIPT=str(self.package / "uninstall.ps1"), TEST_APP=str(self.app))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("File changed during uninstallation", result.stdout)
+        self.assertEqual((self.app / "LICENSE").read_text(), "edited while waiting")
+        self.assertTrue((self.app / "close-to-tray.ps1").exists())
+
+    @unittest.skipIf(LIVE_HELPER, "live helper in this session")
+    def test_non_shortcut_is_preserved_even_with_force(self):
+        self.install("-AppOnly")
+        shortcut = self.startup / "Close To Tray Helper.lnk"
+        shortcut.write_bytes(b"not a shortcut")
+        self.uninstall("-Force", "-StartupDir", self.startup)
+        self.assertFalse(self.app.exists())
+        self.assertEqual(shortcut.read_bytes(), b"not a shortcut")
+
+    def test_only_owned_listener_can_be_signalled_and_timeout_fails_closed(self):
+        # An in-process mock instead of the session-wide window, mutex or CIM.
+        # Count calls to ensure a foreign or unreadable command never gets Stop.
+        result = self.powershell(r"""
+            . $env:TEST_SCRIPT
+            Add-Type -TypeDefinition @'
+using System;
+public static class BundleListener {
+    public static int Stops;
+    public static IntPtr FindWindow(string cls, string title) { return new IntPtr(1); }
+    public static uint GetWindowThreadProcessId(IntPtr window, out uint pid) { pid = 22; return 1; }
+    public static uint RegisterWindowMessage(string name) { return 42; }
+    public static bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam) {
+        if (message != 42 || wParam.ToInt32() != 1) return false;
+        Stops++;
+        return true;
+    }
+}
+'@
+            function Get-CimInstance { [pscustomobject]@{ Name='powershell.exe'; CommandLine=$command } }
+            function Test-HelperRunning { return $true }
+            $prefix = '"powershell.exe" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File '
+            $file = Join-Path $env:TEST_APP 'close-to-tray.ps1'
+            foreach ($command in @('', ($prefix + '"C:\other\close-to-tray.ps1"'),
+                                   ('powershell.exe -Command echo -File "' + $file + '"'))) {
+                try { Stop-BundleHelper $env:TEST_APP 0; throw 'unexpected success' }
+                catch { if ($_.Exception.Message -notlike 'Cannot verify*') { throw } }
+            }
+            if ([BundleListener]::Stops) { throw 'signalled the wrong process' }
+            $command = $prefix + '"' + $file + '"'
+            try { Stop-BundleHelper $env:TEST_APP 0; throw 'unexpected success' }
+            catch { if ($_.Exception.Message -notlike 'Helper did not exit*') { throw } }
+            if ([BundleListener]::Stops -ne 1) { throw 'owned process not signalled exactly once' }
+            Write-Output 'owned listener verified'
+        """, TEST_SCRIPT=str(self.package / "uninstall.ps1"), TEST_APP=str(self.app))
+        self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_foreign_skill_blocks_install_before_any_other_host_is_changed(self):
         self.skills[-1].mkdir(parents=True)
@@ -267,6 +402,19 @@ class TestBundleInstall(unittest.TestCase):
     def test_incomplete_release_installs_no_files(self):
         (self.package / SKILL_SOURCE / "examples/readme-title.js").unlink()
         self.install("-AllHosts", error_file="readme-title.js")
+        self.assertEqual(self.installed_files(), {})
+
+    def test_legacy_uninstaller_in_mixed_package_never_executes(self):
+        # Old uninstallers have no library mode. They must reject the new
+        # argument during binding, before any uninstallation work starts.
+        (self.package / "uninstall.ps1").write_text("""
+            [CmdletBinding()]
+            param($AppDir, $SkillsDir, [switch] $AppOnly, [switch] $SkipSkills)
+            [IO.File]::WriteAllText((Join-Path $env:USERPROFILE 'ran.txt'), 'unexpected')
+        """, encoding="ascii")
+        # The localized parameter name can wrap across console lines.
+        self.install("-AppOnly", error_file="NamedParameterNotFound")
+        self.assertFalse((self.profile / "ran.txt").exists())
         self.assertEqual(self.installed_files(), {})
 
 
