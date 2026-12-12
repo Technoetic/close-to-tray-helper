@@ -63,7 +63,9 @@ def build_release_bundle(version: str, out_dir: Path, repo: Path = REPO_ROOT) ->
             src = repo / rel
             if not src.is_file():
                 raise FileNotFoundError(f"Missing release file: {rel}")
-            data = src.read_bytes()
+            # All shipped files are text. Produce the same bytes for Windows
+            # regardless of the builder's Git checkout line-ending setting.
+            data = src.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
             info = zipfile.ZipInfo(filename=f"{prefix}/{rel}", date_time=zip_date)
             info.compress_type = zipfile.ZIP_DEFLATED
             info.create_system = 3  # Unix permissions metadata for deterministic builds
@@ -77,7 +79,7 @@ def build_release_bundle(version: str, out_dir: Path, repo: Path = REPO_ROOT) ->
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", required=True, help="Release version (e.g. v0.2.1)")
+    parser.add_argument("--version", required=True, help="Release version (e.g. v0.4.0)")
     parser.add_argument("--out", type=Path, required=True, help="Output directory")
     args = parser.parse_args(argv)
     zip_path, sums_path, digest = build_release_bundle(args.version, args.out)

@@ -36,5 +36,10 @@ jobs:
 
       - name: Build and verify deterministic slim release ZIP
         run: |
-          python tools/build_release_zip.py --version v0.3.0 --out dist
+          python tools/build_release_zip.py --version v0.4.0 --out dist
+          if ($LASTEXITCODE) { throw "Release build failed" }
+          $digest = (Get-FileHash dist/close-to-tray-helper-0.4.0-windows.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content dist/SHA256SUMS.txt -Raw).Trim() -cne "$digest  close-to-tray-helper-0.4.0-windows.zip") {
+            throw "Release SHA-256 mismatch"
+          }
           Get-Content dist/SHA256SUMS.txt
