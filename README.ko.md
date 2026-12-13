@@ -15,12 +15,12 @@
 
 **준비물**은 Windows 10 또는 11(64비트), 설치된 Aside AI 브라우저, Windows 기본 64비트 PowerShell 5.1, .NET Framework 4.x, Windows Script Host입니다. 32비트 PowerShell로는 64비트 브라우저 프로세스를 확인할 수 없습니다.
 
-1. [최신 릴리스](https://github.com/Technoetic/close-to-tray-helper/releases/latest)에서 슬림 배포본 **`close-to-tray-helper-0.4.0-windows.zip`**(도감 이미지 제외)과 필요 시 **`SHA256SUMS.txt`**를 받아 압축을 풉니다.
+1. [최신 릴리스](https://github.com/Technoetic/close-to-tray-helper/releases/latest)에서 슬림 배포본 **`close-to-tray-helper-0.4.1-windows.zip`**(도감 이미지 제외)과 필요 시 **`SHA256SUMS.txt`**를 받아 압축을 풉니다.
 2. 폴더의 **`install.cmd`**를 두 번 클릭합니다(Git 복제본에서는 `.\install.cmd`).
    - 도우미와 제거기(`uninstall.cmd`)가 `%LOCALAPPDATA%\CloseToTrayHelper\app`에 설치됩니다.
    - `aside-repl` 스킬은 이 PC에 **설정 폴더가 존재하는 AI 도구**(Antigravity · Claude Code · Codex)에만 자동 설치되며, 쓰지 않는 도구 폴더는 만들지 않습니다.
    - 트레이 도우미만 설치하려면 `.\install.cmd -AppOnly`(또는 `-SkipSkills`), 세 도구 모두 설치하려면 `.\install.cmd -AllHosts`, 업그레이드 시 실행 중인 도우미를 자동 재시작하려면 `.\install.cmd -Restart`를 붙이세요.
-3. 도우미를 시작하려면 `Win+R`을 누르고 아래 경로를 입력합니다. Windows 11에서는 시계 옆 **숨겨진 아이콘 표시(∧)**에서 트레이 아이콘을 찾을 수 있습니다.
+3. 도우미를 시작하려면 `Win+R`을 누르고 아래 경로를 입력합니다. Windows 11에서는 시계 옆 **숨겨진 아이콘 표시(∧)**에서 트레이 아이콘을 찾을 수 있습니다. 트레이 아이콘과 시작프로그램 바로 가기는 감지된 `Aside.exe`(`%ProgramFiles%\Aside\Application\Aside.exe` 1순위, 또는 `-AsideExe`/`ASIDE_EXE`)의 아이콘을 사용하며 실행 파일이 없으면 Windows 기본 아이콘으로 대체됩니다.
 
 ```text
 %LOCALAPPDATA%\CloseToTrayHelper\app\close-to-tray-launch.vbs
@@ -191,13 +191,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$helper" -InstallStartup
 <details>
 <summary><strong>시험 명령과 제거 방법</strong></summary>
 
-Windows에서 기본 시험(45개)은 파일 형식(ASCII·BOM)·PowerShell 문법·IPC 미실행 판정·다시 시작 판단 표·설정 검증·최소 권한과 강제 종료 금지·시작프로그램 바로 가기·설치기/제거기(정션·`-AppOnly`·`v0.2.0` 업그레이드 포함)·`run_repl.py` 타임아웃·슬림 릴리스 ZIP을 검사합니다.
+Windows에서 기본 시험(46개)은 파일 형식(ASCII·BOM)·PowerShell 문법·IPC 미실행 판정·트레이 아이콘 추출 및 폴백·다시 시작 판단 표·설정 검증·최소 권한과 강제 종료 금지·시작프로그램 바로 가기·설치기/제거기(정션·`-AppOnly`·`v0.2.0` 업그레이드 포함)·`run_repl.py` 타임아웃·슬림 릴리스 ZIP을 검사합니다.
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-바탕 화면 시험은 내장 C# 제어기를 컴파일하고 작은 최상위 시험 창 세 개를 잠시 띄워 클릭 감지, 여러 창의 동작과 훅 해제를 검사합니다. 이 시험까지 포함(총 45개)하려면 다음을 실행하세요.
+바탕 화면 시험은 내장 C# 제어기를 컴파일하고 작은 최상위 시험 창 세 개를 잠시 띄워 클릭 감지, 여러 창의 동작과 훅 해제를 검사합니다. 이 시험까지 포함(총 47개)하려면 다음을 실행하세요.
 
 ```powershell
 $env:CLOSE_TO_TRAY_SELFTEST = '1'
@@ -214,6 +214,7 @@ python -m unittest discover -s tests -v
 
 ## 변경 이력과 라이선스
 
+- **[v0.4.1 · 2026-12-13](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.4.1)** — 트레이 아이콘과 시작프로그램 바로 가기가 감지된 `Aside.exe`(`%ProgramFiles%\Aside\Application\Aside.exe` 1순위, 또는 `-AsideExe`/`ASIDE_EXE`)의 아이콘을 사용하도록 변경했습니다. 추출한 아이콘 핸들은 종료 시 해제하며, 로컬 실행 파일이 없으면 Windows 기본 아이콘으로 안전하게 대체합니다.
 - **[v0.4.0 · 2026-12-12](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.4.0)** — 오디오 확인 실패 시 보류, 복구 창 확인, 닫기 감지 실패 표시와 재시도, 설치본별 제거, CLI 자식 프로세스 종료 후 해시 계산을 적용했습니다.
 
 - **[v0.3.0 · 2026-11-25](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.3.0)** — 메모리 기준 다시 시작 추가: 브라우저가 쌓은 공유 메모리(`SharedCommitUsage`)를 재어 4GB에 이르고, 브라우저 창 하나가 트레이에 있고, 15분 동안 Aside CLI가 돌지 않았고, 전체 화면이 아니며, 브라우저가 소리를 내지 않고, 10분 동안 입력이 없을 때 브라우저를 정상 종료한 뒤 `--restore-last-session`으로 다시 엽니다(트레이 메뉴 켜기·끄기, 즉시 다시 시작 메뉴, `-RestartBrowser`, `-PolicyTest`, `prefs.json` 키 4개). 브라우저가 닫혀 있는 동안 받은 종료 요청은 브라우저가 다시 열린 뒤에 적용되고, `install.ps1 -Restart`와 `uninstall.ps1`은 최대 190초 기다린 뒤 도우미가 아직 돌면 알려 줍니다. `prefs.json`에 `mode` 키가 없으면 다른 설정까지 모두 버리던 문제를 고쳤습니다.

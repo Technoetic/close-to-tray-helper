@@ -15,12 +15,12 @@
 
 **Requirements:** Windows 10 or 11 (64-bit), installed Aside browser, built-in 64-bit Windows PowerShell 5.1, .NET Framework 4.x, and Windows Script Host. (32-bit PowerShell cannot inspect 64-bit browser processes.)
 
-1. Download **`close-to-tray-helper-0.4.0-windows.zip`** (slim package without the visual guide images) and optional **`SHA256SUMS.txt`** from [Latest Release](https://github.com/Technoetic/close-to-tray-helper/releases/latest), then extract the ZIP.
+1. Download **`close-to-tray-helper-0.4.1-windows.zip`** (slim package without the visual guide images) and optional **`SHA256SUMS.txt`** from [Latest Release](https://github.com/Technoetic/close-to-tray-helper/releases/latest), then extract the ZIP.
 2. Double-click **`install.cmd`** (or run `.\install.cmd` in PowerShell):
    - Installs the tray helper and uninstaller to `%LOCALAPPDATA%\CloseToTrayHelper\app`.
    - Automatically installs the `aside-repl` skill **only** for detected AI coding agents (Antigravity, Claude Code, Codex) — never creates folders for agents you do not use.
    - Pass **`-AppOnly`** (or `-SkipSkills`) to install only the tray helper, **`-AllHosts`** to install skills for all three agents, or **`-Restart`** to automatically restart a running helper during upgrade.
-3. Launch the helper via `Win+R` (on Windows 11, check **Show hidden icons (`^`)** next to the clock):
+3. Launch the helper via `Win+R` (on Windows 11, check **Show hidden icons (`^`)** next to the clock; the tray icon and Startup shortcut load their icon from the detected `Aside.exe`, checking `%ProgramFiles%\Aside\Application\Aside.exe` first, and fall back to the default Windows icon when unavailable):
 
 ```text
 %LOCALAPPDATA%\CloseToTrayHelper\app\close-to-tray-launch.vbs
@@ -154,12 +154,12 @@ Tab `×` buttons continue to close tabs normally. The helper monitors global lef
 ## Tests
 
 ```powershell
-# Default suite (45 tests covering PowerShell syntax/ASCII, IPC, Startup shortcut, restart decision table,
-# prefs validation, least-privilege and never-kill checks, smart installer & uninstaller,
-# run_repl.py timeout/guards, deterministic slim ZIP)
+# Default suite (46 tests covering PowerShell syntax/ASCII, IPC, Startup shortcut, tray icon extraction
+# and fallback, restart decision table, prefs validation, least-privilege and never-kill checks,
+# smart installer & uninstaller, run_repl.py timeout/guards, deterministic slim ZIP)
 python -m unittest discover -s tests -v
 
-# Full suite including live desktop WinForms hook/UIA self-test (46 tests)
+# Full suite including live desktop WinForms hook/UIA self-test (47 tests)
 $env:CLOSE_TO_TRAY_SELFTEST = '1'
 python -m unittest discover -s tests -v
 ```
@@ -168,6 +168,7 @@ Tests that run the uninstaller or the ZIP install round trip skip themselves whi
 
 ## Changelog & License
 
+- **[v0.4.1 · 2026-12-13](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.4.1)** — Use the executable icon from the detected `Aside.exe` (`%ProgramFiles%\Aside\Application\Aside.exe` first, or `-AsideExe` / `ASIDE_EXE`) for the system tray icon and Startup shortcut, disposing the extracted handle on exit and falling back to the default Windows icon when no local executable is found.
 - **[v0.4.0 · 2026-12-12](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.4.0)** — Require confirmed silence and a stable reopened window. Report and retry hook registration failures. Match uninstall targets to their owner and finish CLI child processes before returning output hashes.
 
 - **[v0.3.0 · 2026-11-25](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.3.0)** — Added memory restart: the helper measures the browser's leaked shared memory (`SharedCommitUsage`) and, at 4 GB, with the browser's one window in the tray, no Aside CLI activity for 15 minutes, nothing full-screen, no sound from the browser and 10 idle minutes, closes the browser normally and reopens it with `--restore-last-session` (tray menu toggle, immediate restart item, `-RestartBrowser`, `-PolicyTest`, four new `prefs.json` keys). An exit asked for while the browser is closed for a restart takes effect once it is open again; `install.ps1 -Restart` and `uninstall.ps1` wait up to 190 s for that and warn when the helper is still running. Fixed `prefs.json` reading: a file without a `mode` key no longer drops every other setting.
