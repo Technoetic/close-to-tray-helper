@@ -102,6 +102,8 @@ class TestCloseToTray(unittest.TestCase):
             self.assertGreaterEqual(data1["tooltip_max_len"], 27)
             self.assertLessEqual(data1["tooltip_max_len"], 63)
             self.assertEqual(data1["apartment_state"], "STA")
+            self.assertTrue(data1["icon_extracted"])
+            self.assertEqual(data1["icon_from_exe"], data1["aside_exe_found"])
             self.assertTrue(prefs.is_file())
 
             ci = data1["close_intercept"]
@@ -317,18 +319,63 @@ class TestCloseToTray(unittest.TestCase):
         self.assertEqual(data["action"], "none")
         self.assertEqual(data["browser"], "-RestartBrowser")
 
+    def test_tray_icon_extracts_from_exe_and_falls_back_safely(self) -> None:
+        text = TRAY_PS1.read_text(encoding="ascii")
+        self.assertIn("_ownedIcon = TryExtractIcon(_asideExe);", text)
+        self.assertIn("return _ownedIcon ?? SystemIcons.Application;", text)
+        cleanup = text.split("private void RestoreAllOnExit()", 1)[1].split("private void OnSessionEnding(", 1)[0]
+        self.assertLess(cleanup.index("_tray.Dispose();"), cleanup.index("_ownedIcon.Dispose();"))
+
+        # Load the compiled C# helper offline via -PolicyTest and exercise TryExtractIcon directly.
+        cmd_exe = str(pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "cmd.exe")
+        missing_exe = str(pathlib.Path(tempfile.gettempdir()) / "nonexistent-aside-icon-check.exe")
+        aside_pf = str(pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Aside" / "Application" / "Aside.exe")
+        probe = (
+            f"$null = & '{TRAY_PS1}' -PolicyTest -Json -PrefsPath '{missing_exe}.json'; "
+            f"$cmdIco = [CloseToTrayHelper.AsideTrayContext]::TryExtractIcon('{cmd_exe}'); "
+            "$cmdOk = ($null -ne $cmdIco -and $cmdIco.Width -gt 0 -and $cmdIco.Height -gt 0); "
+            "if ($null -ne $cmdIco) { $cmdIco.Dispose() }; "
+            "$emptyOk = ($null -eq [CloseToTrayHelper.AsideTrayContext]::TryExtractIcon('')); "
+            f"$missOk = ($null -eq [CloseToTrayHelper.AsideTrayContext]::TryExtractIcon('{missing_exe}')); "
+            "$uncOk = ($null -eq [CloseToTrayHelper.AsideTrayContext]::TryExtractIcon('\\\\invalid-host\\share\\Aside.exe')); "
+            "$fwdUncOk = ($null -eq [CloseToTrayHelper.AsideTrayContext]::TryExtractIcon('//invalid-host/share/Aside.exe')); "
+            "$mixUncOk = ($null -eq [CloseToTrayHelper.AsideTrayContext]::TryExtractIcon('\\/invalid-host\\share\\Aside.exe')); "
+            f"$asidePath = '{aside_pf}'; "
+            "$asideExists = (Test-Path -LiteralPath $asidePath -PathType Leaf); "
+            "$asideOk = $true; "
+            "if ($asideExists) { "
+            "  $ai = [CloseToTrayHelper.AsideTrayContext]::TryExtractIcon($asidePath); "
+            "  $asideOk = ($null -ne $ai -and $ai.Width -gt 0 -and $ai.Height -gt 0); "
+            "  if ($null -ne $ai) { $ai.Dispose() } "
+            "}; "
+            "[ordered]@{ cmd_ok=$cmdOk; empty_ok=$emptyOk; miss_ok=$missOk; unc_ok=$uncOk; fwd_unc_ok=$fwdUncOk; mix_unc_ok=$mixUncOk; aside_exists=$asideExists; aside_ok=$asideOk } | ConvertTo-Json -Compress"
+        )
+        proc = _run_ps(["-Command", probe], timeout=90)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        res = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertTrue(res["cmd_ok"], res)
+        self.assertTrue(res["empty_ok"], res)
+        self.assertTrue(res["miss_ok"], res)
+        self.assertTrue(res["unc_ok"], res)
+        self.assertTrue(res["fwd_unc_ok"], res)
+        self.assertTrue(res["mix_unc_ok"], res)
+        self.assertTrue(res["aside_ok"], res)
+
     def test_install_and_uninstall_startup_in_temp_dir(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            inst = _run_ps([
+            # 1. Explicit existing executable sets shortcut IconLocation to <exe>,0.
+            cmd_exe = str(pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "cmd.exe")
+            inst_exe = _run_ps([
                 "-File", str(TRAY_PS1),
                 "-InstallStartup", "-Json",
                 "-StartupDir", td,
+                "-AsideExe", cmd_exe,
             ])
-            self.assertEqual(inst.returncode, 0, inst.stderr or inst.stdout)
-            inst_data = json.loads(inst.stdout.strip())
-            self.assertTrue(inst_data["ok"])
-            self.assertEqual(inst_data["icon_exe"], "")
-            lnk = pathlib.Path(inst_data["shortcut"])
+            self.assertEqual(inst_exe.returncode, 0, inst_exe.stderr or inst_exe.stdout)
+            exe_data = json.loads(inst_exe.stdout.strip())
+            self.assertTrue(exe_data["ok"])
+            self.assertEqual(exe_data["icon_exe"], cmd_exe)
+            lnk = pathlib.Path(exe_data["shortcut"])
             self.assertTrue(lnk.is_file())
             self.assertEqual(lnk.name, "Close To Tray Helper.lnk")
 
@@ -337,11 +384,60 @@ class TestCloseToTray(unittest.TestCase):
                 f"$s = $w.CreateShortcut('{lnk}'); "
                 "Write-Output ($s.TargetPath + '|' + $s.Arguments + '|' + $s.IconLocation)"
             )
+            chk_exe = _run_ps(["-Command", verify_cmd])
+            self.assertEqual(chk_exe.returncode, 0, chk_exe.stderr)
+            self.assertIn("wscript.exe", chk_exe.stdout.lower())
+            self.assertIn("close-to-tray-launch.vbs", chk_exe.stdout.lower())
+            self.assertTrue(chk_exe.stdout.strip().lower().endswith(f"|{cmd_exe.lower()},0"), chk_exe.stdout)
+
+            # 2. Overwriting existing owned shortcut in-place with a missing executable clears stale IconLocation.
+            missing_exe = str(pathlib.Path(td) / "missing-aside.exe")
+            inst_missing = _run_ps([
+                "-File", str(TRAY_PS1),
+                "-InstallStartup", "-Json",
+                "-StartupDir", td,
+                "-AsideExe", missing_exe,
+            ])
+            self.assertEqual(inst_missing.returncode, 0, inst_missing.stderr or inst_missing.stdout)
+            miss_data = json.loads(inst_missing.stdout.strip())
+            self.assertTrue(miss_data["ok"])
+            self.assertEqual(miss_data["icon_exe"], "")
+            chk_miss = _run_ps(["-Command", verify_cmd])
+            self.assertEqual(chk_miss.returncode, 0, chk_miss.stderr)
+            self.assertTrue(chk_miss.stdout.strip().endswith("|,0"), chk_miss.stdout)
+
+            # 3. Default lookup uses detected Aside.exe when installed, or empty fallback when absent.
+            inst = _run_ps([
+                "-File", str(TRAY_PS1),
+                "-InstallStartup", "-Json",
+                "-StartupDir", td,
+            ])
+            self.assertEqual(inst.returncode, 0, inst.stderr or inst.stdout)
+            inst_data = json.loads(inst.stdout.strip())
+            self.assertTrue(inst_data["ok"])
+            self.assertEqual(inst_data["icon_exe"], inst_data["aside_exe"])
+
             chk = _run_ps(["-Command", verify_cmd])
             self.assertEqual(chk.returncode, 0, chk.stderr)
             self.assertIn("wscript.exe", chk.stdout.lower())
             self.assertIn("close-to-tray-launch.vbs", chk.stdout.lower())
-            self.assertTrue(chk.stdout.strip().endswith("|,0"), chk.stdout)
+            expected_icon = f"|{inst_data['icon_exe'].lower()},0" if inst_data["icon_exe"] else "|,0"
+            self.assertTrue(chk.stdout.strip().lower().endswith(expected_icon), chk.stdout)
+
+            # 4. Forward-slash UNC path is rejected without writing a network IconLocation.
+            inst_unc = _run_ps([
+                "-File", str(TRAY_PS1),
+                "-InstallStartup", "-Json",
+                "-StartupDir", td,
+                "-AsideExe", "//invalid-host/share/Aside.exe",
+            ])
+            self.assertEqual(inst_unc.returncode, 0, inst_unc.stderr or inst_unc.stdout)
+            unc_data = json.loads(inst_unc.stdout.strip())
+            self.assertTrue(unc_data["ok"])
+            self.assertEqual(unc_data["icon_exe"], "")
+            chk_unc = _run_ps(["-Command", verify_cmd])
+            self.assertEqual(chk_unc.returncode, 0, chk_unc.stderr)
+            self.assertTrue(chk_unc.stdout.strip().endswith("|,0"), chk_unc.stdout)
 
             # Another installation cannot overwrite or remove this shortcut.
             other = pathlib.Path(td) / "other copy"

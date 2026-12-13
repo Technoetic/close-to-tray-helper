@@ -79,7 +79,7 @@ def build_release_bundle(version: str, out_dir: Path, repo: Path = REPO_ROOT) ->
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", required=True, help="Release version (e.g. v0.4.0)")
+    parser.add_argument("--version", required=True, help="Release version (e.g. v0.4.1)")
     parser.add_argument("--out", type=Path, required=True, help="Output directory")
     args = parser.parse_args(argv)
     zip_path, sums_path, digest = build_release_bundle(args.version, args.out)

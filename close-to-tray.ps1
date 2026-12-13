@@ -96,7 +96,7 @@ function Find-AsideBrowserExe([string]$Explicit) {
         if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA 'Aside\Application\Aside.exe') }
     }
     foreach ($c in $candidates) {
-        if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) {
+        if ($c -and ($c -notmatch '^[\\/]{2}') -and (Test-Path -LiteralPath $c -PathType Leaf)) {
             return $c
         }
     }
@@ -140,17 +140,21 @@ function Install-StartupShortcut([string]$Dir, [string]$VbsPath, [string]$IconEx
         throw 'Existing Startup shortcut does not belong to this installation.'
     }
     $wsh = New-Object -ComObject WScript.Shell
+    $sc = $null
     try {
         $sc = $wsh.CreateShortcut($lnkPath)
         $sc.TargetPath = (Join-Path $env:SystemRoot 'System32\wscript.exe')
         $sc.Arguments = ('//B //Nologo "{0}"' -f $VbsPath)
         $sc.WorkingDirectory = (Split-Path -Parent $VbsPath)
         $sc.Description = 'Close-to-tray helper (unofficial)'
-        if ($IconExe -and (Test-Path -LiteralPath $IconExe -PathType Leaf)) {
+        if ($IconExe -and ($IconExe -notmatch '^[\\/]{2}') -and (Test-Path -LiteralPath $IconExe -PathType Leaf)) {
             $sc.IconLocation = ($IconExe + ',0')
+        } else {
+            $sc.IconLocation = ',0'
         }
         $sc.Save()
     } finally {
+        if ($sc) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($sc) }
         if ($wsh) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wsh) }
     }
     return $lnkPath
@@ -255,13 +259,14 @@ $ResolvedAsideExe = Find-AsideBrowserExe $AsideExe
 
 # Handle startup install/uninstall actions without launching the tray loop.
 if ($InstallStartup) {
-    $lnk = Install-StartupShortcut -Dir $StartupDir -VbsPath $LauncherVbs -IconExe ''
+    $iconExe = if ($ResolvedAsideExe -and ($ResolvedAsideExe -notmatch '^[\\/]{2}') -and (Test-Path -LiteralPath $ResolvedAsideExe -PathType Leaf)) { $ResolvedAsideExe } else { '' }
+    $lnk = Install-StartupShortcut -Dir $StartupDir -VbsPath $LauncherVbs -IconExe $iconExe
     $res = [ordered]@{
         action = 'install-startup'
         ok = (Test-Path -LiteralPath $lnk -PathType Leaf)
         shortcut = $lnk
         launcher = $LauncherVbs
-        icon_exe = ''
+        icon_exe = $iconExe
         aside_exe = $ResolvedAsideExe
     }
     Out-Result $res ("[close-to-tray] startup shortcut installed: $lnk")
@@ -1739,6 +1744,7 @@ namespace CloseToTrayHelper
         private readonly uint _internalHideMsg;
 
         private NotifyIcon _tray;
+        private Icon _ownedIcon;
         private ContextMenuStrip _menu;
         private ToolStripMenuItem _miShow;
         private ToolStripMenuItem _miHide;
@@ -1930,10 +1936,35 @@ namespace CloseToTrayHelper
             _tray.Visible = true;
         }
 
+        private static bool IsUncPath(string path)
+        {
+            return !string.IsNullOrEmpty(path) && path.Length >= 2 &&
+                (path[0] == '\\' || path[0] == '/') &&
+                (path[1] == '\\' || path[1] == '/');
+        }
+
+        public static Icon TryExtractIcon(string exePath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(exePath)) return null;
+                if (IsUncPath(exePath)) return null;
+                if (!File.Exists(exePath)) return null;
+                Icon ico = Icon.ExtractAssociatedIcon(exePath);
+                if (ico != null && ico.Width > 0) return ico;
+                if (ico != null) ico.Dispose();
+            }
+            catch
+            {
+                // Fall back to the default Windows application icon.
+            }
+            return null;
+        }
+
         private Icon LoadTrayIcon()
         {
-            // Neutral Windows icon: the helper does not reuse the browser's own icon or logo.
-            return SystemIcons.Application;
+            _ownedIcon = TryExtractIcon(_asideExe);
+            return _ownedIcon ?? SystemIcons.Application;
         }
 
         private void OnTrayMouseClick(object sender, MouseEventArgs e)
@@ -2513,7 +2544,10 @@ namespace CloseToTrayHelper
                         scType.InvokeMember("Arguments", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { string.Format("//B //Nologo \"{0}\"", _launcherVbs) });
                         scType.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { Path.GetDirectoryName(_launcherVbs) });
                         scType.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { "Close-to-tray helper (unofficial)" });
-                        // No IconLocation: the shortcut keeps the default wscript.exe icon (no browser logo).
+                        if (!string.IsNullOrEmpty(_asideExe) && !IsUncPath(_asideExe) && File.Exists(_asideExe))
+                        {
+                            scType.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { _asideExe + ",0" });
+                        }
                         scType.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
                         Marshal.ReleaseComObject(sc);
                     }
@@ -3080,6 +3114,11 @@ namespace CloseToTrayHelper
                 try { _tray.Visible = false; _tray.Dispose(); } catch { }
                 _tray = null;
             }
+            if (_ownedIcon != null)
+            {
+                try { _ownedIcon.Dispose(); } catch { }
+                _ownedIcon = null;
+            }
             if (_menu != null)
             {
                 try { _menu.Dispose(); } catch { }
@@ -3350,8 +3389,13 @@ namespace CloseToTrayHelper
         public static string RunSelfTest(string asideExe)
         {
             NativeMethods.TryEnablePerMonitorDpi();
-            Icon neutralIcon = SystemIcons.Application;
-            bool iconOk = (neutralIcon != null && neutralIcon.Width > 0);
+            bool iconFromExe = false;
+            using (Icon extracted = TryExtractIcon(asideExe))
+            {
+                iconFromExe = (extracted != null && extracted.Width > 0);
+            }
+            Icon fallbackIcon = SystemIcons.Application;
+            bool iconOk = iconFromExe || (fallbackIcon != null && fallbackIcon.Width > 0);
             bool shellTrayPresent = NativeMethods.FindWindow("Shell_TrayWnd", null) != IntPtr.Zero;
             bool tbReady;
             using (var tb = new TaskbarBridge())
@@ -3363,8 +3407,8 @@ namespace CloseToTrayHelper
             int maxTipLen = Math.Max(TIP_HOOK_FAILED.Length, Math.Max(TIP_HIDDEN.Length, Math.Max(TIP_VISIBLE.Length, TIP_STOPPED.Length)));
             string closeDiag = RunCloseInterceptTest();
             return string.Format(
-                "icon_ok={0};shell_tray={1};taskbar_ready={2};ipc_msg={3};tip_len={4};{5}",
-                iconOk, shellTrayPresent, tbReady, ipcMsg > 0, maxTipLen, closeDiag);
+                "icon_ok={0};icon_from_exe={1};shell_tray={2};taskbar_ready={3};ipc_msg={4};tip_len={5};{6}",
+                iconOk, iconFromExe, shellTrayPresent, tbReady, ipcMsg > 0, maxTipLen, closeDiag);
         }
     }
 }
@@ -3477,6 +3521,7 @@ if ($SelfTest) {
         aside_up_found = (Test-Path -LiteralPath $AsideUpScript -PathType Leaf)
         launcher_found = (Test-Path -LiteralPath $LauncherVbs -PathType Leaf)
         icon_extracted = ($kv['icon_ok'] -eq 'True')
+        icon_from_exe = ($kv['icon_from_exe'] -eq 'True')
         shell_tray_present = ($kv['shell_tray'] -eq 'True')
         taskbar_ready = ($kv['taskbar_ready'] -eq 'True')
         ipc_msg_registered = ($kv['ipc_msg'] -eq 'True')

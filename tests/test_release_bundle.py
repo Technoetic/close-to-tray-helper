@@ -58,13 +58,13 @@ class TestReleaseBundleAndHygiene(unittest.TestCase):
             env["SOURCE_DATE_EPOCH"] = "1763732889"
             for out_dir in (out1, out2):
                 proc = subprocess.run(
-                    [sys.executable, str(BUILD_SCRIPT), "--version", "v0.4.0", "--out", str(out_dir)],
+                    [sys.executable, str(BUILD_SCRIPT), "--version", "v0.4.1", "--out", str(out_dir)],
                     capture_output=True, text=True, env=env, timeout=30,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
-            z1 = out1 / "close-to-tray-helper-0.4.0-windows.zip"
-            z2 = out2 / "close-to-tray-helper-0.4.0-windows.zip"
+            z1 = out1 / "close-to-tray-helper-0.4.1-windows.zip"
+            z2 = out2 / "close-to-tray-helper-0.4.1-windows.zip"
             self.assertEqual(z1.read_bytes(), z2.read_bytes(), "Release ZIP must be byte-deterministic")
             self.assertLess(z1.stat().st_size, 150_000, "Slim release ZIP should exclude docs/visuals bloat")
 
@@ -75,10 +75,10 @@ class TestReleaseBundleAndHygiene(unittest.TestCase):
             with zipfile.ZipFile(z1, "r") as zf:
                 names = zf.namelist()
                 self.assertFalse(any("docs/visuals/" in n for n in names))
-                self.assertIn("close-to-tray-helper-0.4.0/install.cmd", names)
-                self.assertIn("close-to-tray-helper-0.4.0/uninstall.cmd", names)
-                self.assertIn("close-to-tray-helper-0.4.0/SECURITY.md", names)
-                self.assertIn("close-to-tray-helper-0.4.0/.agents/skills/aside-repl/SKILL.md", names)
+                self.assertIn("close-to-tray-helper-0.4.1/install.cmd", names)
+                self.assertIn("close-to-tray-helper-0.4.1/uninstall.cmd", names)
+                self.assertIn("close-to-tray-helper-0.4.1/SECURITY.md", names)
+                self.assertIn("close-to-tray-helper-0.4.1/.agents/skills/aside-repl/SKILL.md", names)
 
             if sys.platform == "win32":
                 if LIVE_HELPER:
@@ -87,7 +87,7 @@ class TestReleaseBundleAndHygiene(unittest.TestCase):
                 extract_dir = Path(td) / "extracted"
                 with zipfile.ZipFile(z1, "r") as zf:
                     zf.extractall(extract_dir)
-                pkg = extract_dir / "close-to-tray-helper-0.4.0"
+                pkg = extract_dir / "close-to-tray-helper-0.4.1"
                 prof = Path(td) / "zip_user"
                 prof.mkdir()
                 startup = Path(td) / "zip_startup"
