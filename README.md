@@ -221,7 +221,7 @@ The runner writes the output to two files and prints where they are, with their 
 
 ## Safety
 
-The helper watches left clicks to recognise the × of the last Aside window, and nothing else. It opens browser processes only to read their memory counters, start time, file name and command line. The [security policy](SECURITY.md) lists every access, what an attacker with your account could do with it, and how to report a problem privately.
+The helper watches the left mouse button to recognise a click on the × of the last Aside window; it stores no clicks and no keys. To find the browser it reads the file path of each running program. From the browser it also reads memory counters, start time and command line. It cannot read or change what is in their memory. The [security policy](SECURITY.md) lists every access, what an attacker with your account could do with it, and how to report a problem privately.
 
 ## Tests
 
