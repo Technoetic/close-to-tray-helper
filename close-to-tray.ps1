@@ -2853,20 +2853,17 @@ namespace CloseToTrayHelper
             if (cli) _lastCliSeenUtc = DateTime.UtcNow;
 
             // Forget processes that are gone on every pass, so a reused process id is classified again.
-            if (_pidCache.Count > 0)
-            {
-                var stale = new List<int>();
-                foreach (var k in _pidCache.Keys)
-                {
-                    if (!seen.Contains(k)) stale.Add(k);
-                }
-                foreach (var k in stale)
-                {
-                    _pidCache.Remove(k);
-                    _browsers.Remove(k);
-                }
-            }
+            KeepOnly(seen, _pidCache);
+            KeepOnly(seen, _browsers);
             return live;
+        }
+
+        private static void KeepOnly<T>(HashSet<int> pids, Dictionary<int, T> known)
+        {
+            foreach (int pid in new List<int>(known.Keys))
+            {
+                if (!pids.Contains(pid)) known.Remove(pid);
+            }
         }
 
         private static bool CheckIsAsideBrowserProcess(Process p)

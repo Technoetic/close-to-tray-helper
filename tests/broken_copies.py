@@ -168,6 +168,8 @@ BROKEN = [
      cases(RENAMED), "after an update of the browser the icon starts a second one"),
     ("browser-mistaken-by-its-number", TRAY, "if (NativeMethods.ProcessStartUtc(known.Key) == known.Value.Started) ", "", cases(RENAMED),
      "takes another program for the browser"),
+    ("browser-list-only-grows", TRAY, "            KeepOnly(seen, _browsers);\n", "", cases("Browser_processes_that_ended_are_forgotten"),
+     "the helper needs more memory from week to week"),
     ("explorer-restart-ignored", TRAY, "                _onTaskbarCreated();\n", "", cases("Explorer_restart_removes_the_button_again_at_once"),
      "after Explorer restarts the button is back"),
     ("waits-for-a-hung-browser", TRAY,

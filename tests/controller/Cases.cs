@@ -1280,6 +1280,20 @@ namespace CloseToTrayHelper.Tests
             }
         }
 
+        public static void Browser_processes_that_ended_are_forgotten()
+        {
+            using (var s = new Scene())
+            {
+                s.OpenAndStart();
+                var known = (Dictionary<int, BrowserProcess>)s.Helper.Get("_browsers");
+                Check.Until(() => s.Helper.On(() => known.Count) == 1, "the browser that runs is known");
+                // One more that ended just before the helper looks at every process again.
+                s.Helper.On(() => { known[int.MaxValue - 3] = new BrowserProcess { Started = DateTime.UtcNow, Path = "ended" }; return 0; });
+                s.Helper.LookAgain();
+                Check.Until(() => s.Helper.On(() => known.Count) == 1, "only the browser that runs is still known");
+            }
+        }
+
         // Opening every process on every pass took nearly 5 % of one processor core in version 0.4.1.
         public static void Processes_are_opened_once_and_not_on_every_pass()
         {
