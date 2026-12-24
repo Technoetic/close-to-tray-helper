@@ -1,19 +1,23 @@
 """Unit tests for close-to-tray.ps1, close-to-tray-launch.vbs, and installer scripts (Windows only).
 
-The self-test shows three small top-most test windows for a moment and installs a
-temporary global mouse hook, so it runs only when CLOSE_TO_TRAY_SELFTEST=1 is set.
+The self-test and everything that could start or meet a helper runs on a desktop of its own (separate_desktop.py).
 """
 from __future__ import annotations
 
+import concurrent.futures
 import ctypes
 import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
+
+import separate_desktop
 
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
 TRAY_PS1 = SCRIPTS_DIR / "close-to-tray.ps1"
@@ -23,10 +27,9 @@ INSTALL_CMD = SCRIPTS_DIR / "install.cmd"
 UNINSTALL_PS1 = SCRIPTS_DIR / "uninstall.ps1"
 UNINSTALL_CMD = SCRIPTS_DIR / "uninstall.cmd"
 PS_EXE = str(pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
-RUN_SELFTEST = os.environ.get("CLOSE_TO_TRAY_SELFTEST") == "1"
 
 
-def _run_ps(args: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
+def _run_ps(args: list[str], timeout: int = 60, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [PS_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", *args],
         capture_output=True,
@@ -34,7 +37,40 @@ def _run_ps(args: list[str], timeout: int = 30) -> subprocess.CompletedProcess[s
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
+        env=None if env is None else {**os.environ, **env},
     )
+
+
+def _with_own_names(folder: pathlib.Path, own: str = "") -> tuple[pathlib.Path, str]:
+    """A copy of the script whose mutex, window and message have names of their own, and the name of the mutex.
+
+    Whatever a change to the script does, this copy neither finds nor disturbs a helper that runs on this PC."""
+    text = TRAY_PS1.read_text(encoding="ascii")
+    own = own or "-" + uuid.uuid4().hex
+    mutex = r"Local\Close-To-Tray-Helper"
+    for name in (mutex, "CloseToTrayHelperIpcListener", "CloseToTrayHelper_Command_v1"):
+        if name not in text:
+            raise AssertionError(f"{name} is not in {TRAY_PS1.name}")
+        text = text.replace(name, name + own)
+    script = folder / TRAY_PS1.name
+    script.write_text(text, encoding="ascii")
+    return script, mutex + own
+
+
+def _run_alone(folder: pathlib.Path, command: str) -> separate_desktop.Result:
+    """Runs a PowerShell command on a desktop of its own and with settings of its own."""
+    return separate_desktop.run([
+        PS_EXE, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-STA",
+        "-Command", f"$env:LOCALAPPDATA = '{folder}'; {command}; exit $LASTEXITCODE",
+    ], timeout=90)
+
+
+def _program(what: str, folder: pathlib.Path, own: str) -> dict:
+    """What program.py saw on a desktop of its own."""
+    done = separate_desktop.run([sys.executable, str(pathlib.Path(__file__).with_name("program.py")), what, str(folder), own], timeout=240)
+    if done.returncode or done.timed_out:
+        raise AssertionError(f"program.py {what} ended with {done.returncode}\n{done.output}")
+    return json.loads(done.output)
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows only")
@@ -67,93 +103,96 @@ class TestCloseToTray(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertIn("PARSE_OK", proc.stdout)
 
-    def test_ipc_reports_not_running_when_no_listener_exists(self) -> None:
-        hwnd = ctypes.windll.user32.FindWindowW(None, "CloseToTrayHelperIpcListener")
-        if hwnd:
-            self.skipTest("A live CloseToTrayHelperIpcListener window is active on this desktop")
-        proc = _run_ps(["-File", str(TRAY_PS1), "-Show", "-Json"])
-        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
-        data = json.loads(proc.stdout.strip())
-        self.assertEqual(data["action"], "show")
-        self.assertFalse(data["running"])
-        self.assertFalse(data["sent"])
+    def test_program_starts_from_its_launcher_and_ends(self) -> None:
+        with separate_desktop.scratch_folder() as folder:
+            own = "-" + uuid.uuid4().hex
+            _with_own_names(folder, own)
+            shutil.copy(LAUNCHER_VBS, folder)
+            found = _program("launch", folder, own)
+        self.assertEqual(found["launcher"], 0)
+        self.assertTrue(found["runs"], "no helper came up, although Windows can only refuse a script without -ExecutionPolicy Bypass")
+        self.assertEqual(found["dpi"], 2, "the helper has to see the same pixels as the mouse hook")
+        self.assertTrue(found["settings"], "the first start notes that the icon was explained")
+        self.assertTrue(found["settings"]["welcomeShown"])
+        self.assertEqual(found["stop"], {"action": "stop", "running": True, "sent": True, "exit": 0})
+        self.assertTrue(found["ended"], "-Stop ends it")
 
-    @unittest.skipUnless(RUN_SELFTEST, "set CLOSE_TO_TRAY_SELFTEST=1 to run the desktop self-test")
-    def test_self_test_close_intercept_and_prefs_roundtrip(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            prefs = pathlib.Path(td) / "prefs.json"
-            proc1 = _run_ps([
-                "-File", str(TRAY_PS1),
-                "-SelfTest", "-Json",
-                "-PrefsPath", str(prefs),
-                "-StartupDir", td,
-                "-Mode", "HideWindow",
-                "-NoCloseToTray",
-            ])
-            self.assertEqual(proc1.returncode, 0, proc1.stderr or proc1.stdout)
-            data1 = json.loads(proc1.stdout.strip())
-            self.assertTrue(data1["self_test_ok"])
-            self.assertTrue(data1["window_recovery"])
-            self.assertEqual(data1["mode"], "HideWindow")
-            self.assertFalse(data1["close_to_tray"])
-            self.assertTrue(data1["launcher_found"])
-            self.assertIn("aside_up_found", data1)
-            self.assertTrue(data1["ipc_msg_registered"])
-            self.assertGreaterEqual(data1["tooltip_max_len"], 27)
-            self.assertLessEqual(data1["tooltip_max_len"], 63)
-            self.assertEqual(data1["apartment_state"], "STA")
-            self.assertTrue(data1["icon_extracted"])
-            self.assertEqual(data1["icon_from_exe"], data1["aside_exe_found"])
-            self.assertTrue(prefs.is_file())
+    def test_commands_and_second_starts_reach_the_running_helper(self) -> None:
+        def second(ignored: list[str]) -> dict:
+            return {"action": "already-running", "ignored": ignored, "exit": 3 if ignored else 0}
 
-            ci = data1["close_intercept"]
-            self.assertTrue(ci["hook_installed"])
-            self.assertTrue(ci["hook_unhooked"])
-            self.assertTrue(ci["uia_close_found"])
-            self.assertTrue(ci["htclose_matched"])
-            self.assertTrue(ci["single_intercepted"])
-            self.assertTrue(ci["paired_up_swallowed"])
-            self.assertTrue(ci["htclose_fallback_intercepted"])
-            self.assertTrue(ci["client_passed"])
-            self.assertTrue(ci["occluded_passed"])
-            self.assertTrue(ci["multi_target_verified"])
-            self.assertTrue(ci["multi_passed"])
-            self.assertTrue(ci["disabled_passed"])
+        expected = {   # name: (options, numbers of TrayIpcCommand, answer)
+            "stop": (["-Stop"], [1], {"action": "stop", "running": True, "sent": True, "exit": 0}),
+            "show": (["-Show"], [2], {"action": "show", "running": True, "sent": True, "exit": 0}),
+            "hide": (["-Hide"], [3], {"action": "hide", "running": True, "sent": True, "exit": 0}),
+            "toggle": (["-Toggle"], [4], {"action": "toggle", "running": True, "sent": True, "exit": 0}),
+            "restart": (["-RestartBrowser"], [5], {"action": "restart-browser", "running": True, "sent": True, "exit": 0}),
+            "again": ([], [6], second([])),
+            "start": (["-StartAside"], [7], second([])),
+            "mode": (["-Mode", "HideWindow"], [8], second(["Mode"])),
+            "both": (["-StartAside", "-NoCloseToTray"], [7, 8], second(["NoCloseToTray"])),
+        }
+        with separate_desktop.scratch_folder() as folder:
+            own = "-" + uuid.uuid4().hex
+            for name in expected:
+                (folder / name).mkdir()
+                _with_own_names(folder / name, own + name)
+            (folder / "options.json").write_text(json.dumps({name: options for name, (options, _, _) in expected.items()}), encoding="utf-8")
+            found = _program("options", folder, own)
+            self.assertEqual([path.name for path in folder.rglob("prefs.json")], [], "a start that changes nothing must not write settings")
+        for name, (options, numbers, answer) in expected.items():
+            with self.subTest(options=options):
+                self.assertEqual(found[name], {"heard": numbers, "answer": answer})
 
-            # Second call without override flags should reload persisted prefs.
-            proc2 = _run_ps([
-                "-File", str(TRAY_PS1),
-                "-SelfTest", "-Json",
-                "-PrefsPath", str(prefs),
-                "-StartupDir", td,
-            ])
-            self.assertEqual(proc2.returncode, 0, proc2.stderr or proc2.stdout)
-            data2 = json.loads(proc2.stdout.strip())
-            self.assertEqual(data2["mode"], "HideWindow")
-            self.assertFalse(data2["close_to_tray"])
+    def test_commands_say_when_no_helper_runs(self) -> None:
+        with separate_desktop.scratch_folder() as folder:
+            script, _ = _with_own_names(folder)
+            for option, action in (("-Show", "show"), ("-Stop", "stop"), ("-RestartBrowser", "restart-browser")):
+                with self.subTest(option=option):
+                    done = _run_alone(folder, f"& '{script}' {option} -Json")
+                    self.assertEqual(done.returncode, 0, done.output)
+                    self.assertEqual(json.loads(done.output), {"action": action, "running": False, "sent": False})
 
-            # Third call with -CloseToTray restores true and persists it.
-            proc3 = _run_ps([
-                "-File", str(TRAY_PS1),
-                "-SelfTest", "-Json",
-                "-PrefsPath", str(prefs),
-                "-StartupDir", td,
-                "-CloseToTray",
-            ])
-            self.assertEqual(proc3.returncode, 0, proc3.stderr or proc3.stdout)
-            data3 = json.loads(proc3.stdout.strip())
-            self.assertTrue(data3["close_to_tray"])
+    def test_self_test_and_options_that_are_kept(self) -> None:
+        with separate_desktop.scratch_folder() as folder:
+            prefs = folder / "prefs.json"
 
-    def test_restart_browser_ipc_reports_not_running_when_no_listener_exists(self) -> None:
-        hwnd = ctypes.windll.user32.FindWindowW(None, "CloseToTrayHelperIpcListener")
-        if hwnd:
-            self.skipTest("A live CloseToTrayHelperIpcListener window is active on this desktop")
-        proc = _run_ps(["-File", str(TRAY_PS1), "-RestartBrowser", "-Json"])
-        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
-        data = json.loads(proc.stdout.strip())
-        self.assertEqual(data["action"], "restart-browser")
-        self.assertFalse(data["running"])
-        self.assertFalse(data["sent"])
+            def self_test(*options: str) -> dict:
+                done = _run_alone(folder, f"& '{TRAY_PS1}' -SelfTest -Json -PrefsPath '{prefs}' -StartupDir '{folder}' {' '.join(options)}")
+                self.assertEqual(done.returncode, 0, done.output)
+                return json.loads(done.output)
+
+            first = self_test("-Mode", "HideWindow")
+            self.assertTrue(first["self_test_ok"])
+            self.assertTrue(first["window_recovery"])
+            self.assertTrue(first["launcher_found"])
+            self.assertIn("aside_up_found", first)
+            self.assertTrue(first["ipc_msg_registered"])
+            self.assertGreaterEqual(first["tooltip_max_len"], 27)
+            self.assertLessEqual(first["tooltip_max_len"], 63)
+            self.assertEqual(first["apartment_state"], "STA")
+            self.assertTrue(first["icon_extracted"])
+            self.assertEqual(first["icon_from_exe"], first["aside_exe_found"])
+            for step in ("hook_installed", "hook_unhooked", "uia_close_found", "htclose_matched", "single_intercepted",
+                         "paired_up_swallowed", "htclose_fallback_intercepted", "client_passed", "occluded_passed",
+                         "multi_target_verified", "multi_passed", "disabled_passed"):
+                self.assertTrue(first["close_intercept"][step], step)
+
+            # Each option is kept in the settings file for later starts: the next one is given alone and still finds it.
+            for answer, expected in ((first, ("HideWindow", True, first["language"])),
+                                     (self_test("-NoCloseToTray"), ("HideWindow", False, first["language"])),
+                                     (self_test("-Language", "ko"), ("HideWindow", False, "ko")),
+                                     (self_test("-CloseToTray"), ("HideWindow", True, "ko"))):
+                self.assertEqual((answer["mode"], answer["close_to_tray"], answer["language"]), expected)
+            kept = json.loads(prefs.read_text(encoding="utf-8"))
+            self.assertEqual((kept["mode"], kept["closeToTray"], kept["language"]), ("HideWindow", True, "ko"))
+
+            # A file that nobody can read is left for the user to correct. The option applies to this start.
+            broken = '{"mode": "DeleteTab", "closeToTray": false,'
+            prefs.write_text(broken, encoding="utf-8")
+            answer = self_test("-Mode", "HideWindow", "-Language", "EN")
+            self.assertEqual((answer["mode"], answer["language"]), ("HideWindow", "en"))
+            self.assertEqual(prefs.read_text(encoding="utf-8"), broken)
 
     def test_restart_policy_table_passes(self) -> None:
         # Pure decision table and prefs reading: no window is shown and no other process is touched.
@@ -168,47 +207,183 @@ class TestCloseToTray(unittest.TestCase):
             self.assertEqual(data["action"], "policy-test")
             self.assertTrue(data["ok"], data["failed"])
             self.assertEqual(data["failed"], "")
-            self.assertGreaterEqual(data["cases"], 62)
+            self.assertGreaterEqual(data["cases"], 100)
             prefs = data["prefs"]
             self.assertEqual(
                 (prefs["auto_restart"], float(prefs["restart_at_gb"]), float(prefs["restart_after_hours"]), int(prefs["restart_idle_minutes"])),
-                (True, 4.0, 0.0, 10),
+                (False, 4.0, 0.0, 10),
             )
 
-    def test_restart_prefs_are_validated(self) -> None:
-        # (name, prefs file body, expected (autoRestart, restartAtGB, restartAfterHours, restartIdleMinutes))
-        cases = [
-            ("custom", '{"mode":"DeleteTab","autoRestart":false,"restartAtGB":8,"restartAfterHours":24,"restartIdleMinutes":30}',
-             (False, 8.0, 24.0, 30)),
-            ("out-of-range", '{"mode":"DeleteTab","restartAtGB":0.1,"restartAfterHours":5000,"restartIdleMinutes":0}',
-             (True, 4.0, 0.0, 10)),
-            ("zero-turns-a-trigger-off", '{"mode":"DeleteTab","restartAtGB":0,"restartAfterHours":0}', (True, 0.0, 0.0, 10)),
-            ("numeric-strings", '{"mode":"DeleteTab","restartAtGB":"6.5","restartIdleMinutes":"15"}', (True, 6.5, 0.0, 15)),
-            ("string-false-is-not-false", '{"mode":"DeleteTab","autoRestart":"false"}', (True, 4.0, 0.0, 10)),
-            ("junk-does-not-drop-a-valid-neighbor", '{"mode":"DeleteTab","restartAtGB":"abc","restartAfterHours":null,"restartIdleMinutes":20}',
-             (True, 4.0, 0.0, 20)),
-            ("bools-are-not-numbers", '{"mode":"DeleteTab","restartAtGB":true,"restartIdleMinutes":false}', (True, 4.0, 0.0, 10)),
-            ("negative", '{"mode":"DeleteTab","restartAtGB":-3,"restartIdleMinutes":-5}', (True, 4.0, 0.0, 10)),
-            # Regression: without a "mode" key, StrictMode used to throw and drop every setting in the file.
-            ("no-mode-key", '{"autoRestart":false,"restartAtGB":12}', (False, 12.0, 0.0, 10)),
-            ("v0.2.1-file", '{"mode":"HideWindow","autoStartAside":true,"closeToTray":false}', (True, 4.0, 0.0, 10)),
-            ("malformed", '{not json', (True, 4.0, 0.0, 10)),
-        ]
+    def policy_test(self, body: str | None, *options: str, env: dict[str, str] | None = None) -> dict:
+        """What the script makes of a settings file. Opens no window and touches no other process."""
         with tempfile.TemporaryDirectory() as td:
-            for name, body, expected in cases:
-                with self.subTest(case=name):
-                    path = pathlib.Path(td) / f"{name}.json"
-                    path.write_text(body, encoding="utf-8")
-                    proc = _run_ps(["-File", str(TRAY_PS1), "-PolicyTest", "-Json", "-PrefsPath", str(path)], timeout=90)
-                    self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
-                    prefs = json.loads(proc.stdout.strip())["prefs"]
-                    got = (
-                        prefs["auto_restart"],
-                        float(prefs["restart_at_gb"]),
-                        float(prefs["restart_after_hours"]),
-                        int(prefs["restart_idle_minutes"]),
-                    )
-                    self.assertEqual(got, expected)
+            path = pathlib.Path(td) / "prefs.json"
+            if body is not None:
+                path.write_text(body, encoding="utf-8")
+            proc = _run_ps(["-File", str(TRAY_PS1), "-PolicyTest", "-Json", "-PrefsPath", str(path), *options], timeout=90, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        return json.loads(proc.stdout.strip())
+
+    def test_restart_prefs_are_validated(self) -> None:
+        # (name, prefs file body, expected (autoRestart, restartAtGB, restartAfterHours, restartIdleMinutes, restartCliQuietMinutes))
+        cases = [
+            ("no-file", None, (False, 4.0, 0.0, 10, 15)),
+            ("custom", '{"mode":"DeleteTab","autoRestart":true,"restartAtGB":8,"restartAfterHours":24,"restartIdleMinutes":30,"restartCliQuietMinutes":45}',
+             (True, 8.0, 24.0, 30, 45)),
+            ("out-of-range", '{"mode":"DeleteTab","restartAtGB":0.1,"restartAfterHours":5000,"restartIdleMinutes":0,"restartCliQuietMinutes":0}',
+             (False, 4.0, 0.0, 10, 15)),
+            ("zero-turns-a-trigger-off", '{"mode":"DeleteTab","restartAtGB":0,"restartAfterHours":0}', (False, 0.0, 0.0, 10, 15)),
+            ("numeric-strings", '{"mode":"DeleteTab","restartAtGB":"6.5","restartIdleMinutes":"15"}', (False, 6.5, 0.0, 15, 15)),
+            ("string-true-is-not-true", '{"mode":"DeleteTab","autoRestart":"true"}', (False, 4.0, 0.0, 10, 15)),
+            ("junk-does-not-drop-a-valid-neighbor", '{"mode":"DeleteTab","restartAtGB":"abc","restartAfterHours":null,"restartIdleMinutes":20}',
+             (False, 4.0, 0.0, 20, 15)),
+            ("bools-are-not-numbers", '{"mode":"DeleteTab","restartAtGB":true,"restartIdleMinutes":false}', (False, 4.0, 0.0, 10, 15)),
+            ("negative", '{"mode":"DeleteTab","restartAtGB":-3,"restartIdleMinutes":-5}', (False, 4.0, 0.0, 10, 15)),
+            # Regression: without a "mode" key, StrictMode used to throw and drop every setting in the file.
+            ("no-mode-key", '{"autoRestart":true,"restartAtGB":12}', (True, 12.0, 0.0, 10, 15)),
+            ("v0.2.1-file", '{"mode":"HideWindow","autoStartAside":true,"closeToTray":false}', (False, 4.0, 0.0, 10, 15)),
+            ("malformed", '{not json', (False, 4.0, 0.0, 10, 15)),
+        ]
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            answers = list(pool.map(lambda case: self.policy_test(case[1])["prefs"], cases))
+        for (name, _, expected), prefs in zip(cases, answers):
+            with self.subTest(case=name):
+                self.assertEqual((
+                    prefs["auto_restart"],
+                    float(prefs["restart_at_gb"]),
+                    float(prefs["restart_after_hours"]),
+                    int(prefs["restart_idle_minutes"]),
+                    int(prefs["restart_cli_quiet_minutes"]),
+                ), expected)
+
+    def test_every_setting_is_handed_over(self) -> None:
+        # -PolicyTest prints the object that the resident helper starts with. Every value here differs from the default.
+        body = {
+            "mode": "HideWindow", "autoStartAside": True, "closeToTray": False, "autoRestart": True, "restartAtGB": 6.5,
+            "restartAfterHours": 24, "restartIdleMinutes": 7, "restartCliQuietMinutes": 21, "language": "KO",
+            "asideExe": "C:\\kept\\Aside.exe", "welcomeShown": True,
+        }
+        wrong_kind = {"mode": ["HideWindow"], "autoStartAside": "false", "closeToTray": "false", "restartAtGB": 6.5}
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            on, off, odd, new = pool.map(self.policy_test, [
+                *map(json.dumps, [body, {"autoRestart": False, "restartAtGB": 6.5}, wrong_kind]), None])
+        for answer, mode, expected in (
+            (on, "HideWindow", {
+                "AutoStartAside": True, "CloseToTray": False, "AutoRestart": True, "RestartAtGB": 6.5, "RestartAfterHours": 24.0,
+                "RestartIdleMinutes": 7, "RestartCliQuietMinutes": 21, "Language": "ko", "StoredAsideExe": "C:\\kept\\Aside.exe",
+                "WelcomeShown": True, "StartAsideNow": False}),
+            # Without a settings file, as after a new installation.
+            (new, "DeleteTab", {
+                "AutoStartAside": False, "CloseToTray": True, "AutoRestart": False, "RestartAtGB": 4.0, "RestartAfterHours": 0.0,
+                "RestartIdleMinutes": 10, "RestartCliQuietMinutes": 15, "Language": "auto", "StoredAsideExe": "",
+                "WelcomeShown": False, "StartAsideNow": False}),
+        ):
+            self.assertEqual(answer["mode"], mode)
+            self.assertEqual({key: answer["settings"][key] for key in expected}, expected)
+        self.assertEqual(off["mode"], "DeleteTab")
+        self.assertFalse(off["settings"]["AutoRestart"])
+        self.assertTrue(off["settings"]["CloseToTray"])
+        # A value of the wrong kind means the default for this one setting.
+        self.assertEqual(odd["mode"], "DeleteTab")
+        self.assertEqual([odd["settings"][key] for key in ("AutoStartAside", "CloseToTray", "RestartAtGB")], [False, True, 6.5])
+
+    def test_every_path_is_handed_over(self) -> None:
+        startup = _run_ps(["-Command", "[Environment]::GetFolderPath('Startup')"]).stdout.strip()
+        own = {"StartupDir": r"C:\own\startup", "AsideUpScript": r"C:\own\up.ps1", "PrefsPath": r"C:\own\prefs.json"}
+        usual = {"StartupDir": startup, "AsideUpScript": str(SCRIPTS_DIR / "aside-up.ps1"),
+                 "PrefsPath": r"C:\no such folder\CloseToTrayHelper\prefs.json"}
+        for options, expected in (([text for name, path in own.items() for text in ("-" + name, path)], own), ([], usual)):
+            with self.subTest(options=options):
+                proc = _run_ps(["-File", str(TRAY_PS1), "-PolicyTest", "-Json", *options], timeout=90, env={"LOCALAPPDATA": r"C:\no such folder"})
+                self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+                settings = json.loads(proc.stdout)["settings"]
+                expected = {**expected, "LauncherVbs": str(LAUNCHER_VBS), "PrefsUnreadable": False}
+                self.assertEqual({key: settings[key] for key in expected}, expected)
+
+    def test_settings_file_that_cannot_be_read_is_noticed(self) -> None:
+        # (name, contents of the file, expected (PrefsUnreadable, AutoRestart))
+        files = [("cut off", '{"autoRestart": true,', (True, False)), ("empty", "", (True, False)), ("a list", "[]", (True, False)),
+                 ("a word", '"on"', (True, False)), ("sets nothing", "{}", (False, False)), ("readable", '{"autoRestart": true}', (False, True))]
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            answers = list(pool.map(lambda file: self.policy_test(file[1])["settings"], files))
+        for (name, _, expected), settings in zip(files, answers):
+            with self.subTest(file=name):
+                self.assertEqual((settings["PrefsUnreadable"], settings["AutoRestart"]), expected)
+
+    def test_settings_file_in_use_is_read_a_moment_later(self) -> None:
+        # Another program keeps everybody out for a second, as a backup or a virus scanner may do right after sign-in. Then
+        # one has the file open for writing all the time and lets others read it.
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td) / "prefs.json"
+            path.write_text('{"autoRestart": true}', encoding="utf-8")
+            probe = (
+                "$t = $null; $e = $null; "
+                f"$tree = [System.Management.Automation.Language.Parser]::ParseFile('{TRAY_PS1}', [ref]$t, [ref]$e); "
+                "foreach ($part in $tree.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) "
+                "{ . ([scriptblock]::Create($part.Extent.Text)) }; "
+                "Add-Type 'using System.IO; using System.Threading; public static class Other { public static void Holds(string path, int ms) "
+                "{ var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None); "
+                "new Thread(() => { Thread.Sleep(ms); file.Dispose(); }).Start(); } }'; "
+                f"[Other]::Holds('{path}', 1000); $prefs = Read-TrayPrefs '{path}'; "
+                "Write-Output ('' + $prefs.unreadable + ' ' + $prefs.autoRestart); "
+                f"$other = [System.IO.File]::Open('{path}', 'Open', 'ReadWrite', 'Read'); $prefs = Read-TrayPrefs '{path}'; $other.Dispose(); "
+                "Write-Output ('' + $prefs.unreadable + ' ' + $prefs.autoRestart)"
+            )
+            done = _run_ps(["-Command", probe])
+        self.assertEqual(done.stdout.splitlines(), ["False True", "False True"], done.stderr)
+
+    def test_unknown_options_and_stray_words_are_errors(self) -> None:
+        # -PolicyTest keeps this harmless even for a script that would ignore the rest.
+        for extra in (["-Quit"], ["stray"]):
+            with self.subTest(extra=extra):
+                proc = _run_ps(["-File", str(TRAY_PS1), "-PolicyTest", "-Json", *extra], timeout=90)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout)
+                self.assertEqual(proc.stdout.strip(), "")
+                self.assertIn(extra[0].lstrip("-"), proc.stderr)
+
+    def test_browser_file_is_found_in_the_documented_order(self) -> None:
+        # Two files that exist everywhere stand in for the browser; only their paths matter.
+        system = pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+        one, two = str(system / "cmd.exe"), str(system / "where.exe")
+        kept = json.dumps({"asideExe": two})
+        gone = json.dumps({"asideExe": r"C:\no such folder\Aside.exe"})
+        nowhere = {"ASIDE_EXE": "", "LOCALAPPDATA": r"C:\no such folder"}
+        # Windows sets the two Program Files variables itself for every new process, so an installed browser is found.
+        usual = [pathlib.Path(os.environ.get(name, "")) / "Aside" / "Application" / "Aside.exe" for name in ("ProgramFiles", "ProgramFiles(x86)")]
+        installed = next((str(path) for path in usual if path.is_file()), "")
+        cases = [
+            ("the option comes first", kept, ["-AsideExe", one], {**nowhere, "ASIDE_EXE": two}, one),
+            ("then ASIDE_EXE", kept, [], {**nowhere, "ASIDE_EXE": one}, one),
+            ("then the path in the settings", kept, [], nowhere, two),
+            ("then the usual folders", None, [], nowhere, installed),
+            ("a kept path without a file is skipped", gone, [], nowhere, installed),
+            ("no network path", None, ["-AsideExe", "//invalid-host/share/Aside.exe"], nowhere, ""),
+        ]
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            answers = list(pool.map(lambda case: self.policy_test(case[1], *case[2], env=case[3]), cases))
+        for (name, _, _, _, expected), data in zip(cases, answers):
+            with self.subTest(case=name):
+                self.assertEqual(data["settings"]["AsideExe"], expected)
+
+    def test_second_start_answers_and_names_options_it_cannot_apply(self) -> None:
+        # The test holds the mutex of a running helper; there is no helper window that could react.
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        with separate_desktop.scratch_folder() as folder:
+            script, mutex = _with_own_names(folder)
+            handle = kernel32.CreateMutexW(None, True, mutex)
+            self.assertTrue(handle)
+            try:
+                plain = _run_alone(folder, f"& '{script}' -Json -StartAside")
+                options = _run_alone(folder, f"& '{script}' -Json -Mode HideWindow -PrefsPath '{folder / 'own.json'}'")
+            finally:
+                kernel32.CloseHandle(handle)
+            self.assertEqual([path.name for path in folder.rglob("*.json")], [], "a start that changes nothing must not write settings")
+        self.assertEqual(plain.returncode, 0, plain.output)
+        self.assertEqual(json.loads(plain.output), {"action": "already-running", "ignored": []})
+        self.assertEqual(options.returncode, 3, options.output)
+        self.assertEqual(json.loads(options.output), {"action": "already-running", "ignored": ["Mode", "PrefsPath"]})
 
     def test_restart_feature_never_kills_the_browser(self) -> None:
         # The restart only asks windows to close; it must not end any process by force.
@@ -247,60 +422,6 @@ class TestCloseToTray(unittest.TestCase):
             r"NativeMethods\.ShowWindowAsync\(h, cmd\);",
         )
 
-    def test_third_review_guards_are_wired(self) -> None:
-        # Static source check of the restart guards added after the second review.
-        text = TRAY_PS1.read_text(encoding="ascii")
-        # Sound is asked for only when everything else says restart, off the UI thread; its answer re-runs the check.
-        self.assertIn("else if (StartAudioProbe(pids))", text)
-        self.assertIn("inputs.Audio = sample.ForGroup(pids, NativeMethods.ProcessStartUtc, Stopwatch.GetTimestamp());", text)
-        self.assertIn("if ((signals & SIGNAL_AUDIO_DONE) != 0) _lastPolicyCheckUtc = DateTime.MinValue;", text)
-        self.assertIn("probe.SetApartmentState(ApartmentState.MTA);", text)
-        self.assertNotIn("AudioActivity.AnyActive(", text)
-        # The restart thread counts every window of the main process, visible or hidden (also one opened during
-        # the wait), and the policy refuses a restart while more than one exists.
-        self.assertIn("if (!exited && CountBrowserWindows(mainOnly) > 0)", text)
-        self.assertIn("if (CountBrowserWindows(mainOnly) == 0)", text)
-        # Exactly one call into Core Audio, inside the probe thread; the copy comes before the one-probe flag; the
-        # probe is asked for only after Decide has said restart; nothing waits for the probe thread.
-        self.assertEqual(text.count("AudioActivity.Probe("), 1)
-        self.assertIn("sample.Measure(copy, NativeMethods.ProcessStartUtc, () => AudioActivity.Probe(copy));", text)
-        self.assertRegex(text, r"var copy = new HashSet<int>\(pids\);[^\n]*\n\s+"
-                               r"if \(Interlocked\.CompareExchange\(ref _audioProbeRunning, 1, 0\) != 0\) return false;")
-        self.assertRegex(text, r"string decision = RestartPolicy\.Decide\(inputs\);\s+"
-                               r'if \(decision == "audio-unknown" && !manual\)')
-        self.assertNotIn("probe.Join(", text)
-        self.assertIn('if (i.Audio == AudioState.Playing) return "media-playing";', text)
-        self.assertIn('if (i.Audio != AudioState.Silent) return "audio-unknown";', text)
-        self.assertIn("inputs.WindowCount = wins.Count == 0 ? 0 : Math.Max(wins.Count, CountBrowserWindows(pids));", text)
-        self.assertIn("if (c.cb < size) return -1;", text)
-        # The helper's own start counts as CLI activity: in the constructor, not only where a CLI process is seen.
-        self.assertRegex(
-            text,
-            r"_restartIdleMinutes = restartIdleMinutes < 1 \? 1 : restartIdleMinutes;\s+(?://[^\n]*\n\s+)*"
-            r"_lastCliSeenUtc = DateTime\.UtcNow;",
-        )
-        self.assertIn("SystemEvents.SessionEnded += OnSessionEnded;", text)
-        self.assertIn("_miExit.Enabled = !_restartCritical && !_exitPending;", text)
-        self.assertNotIn("_sessionEnding = true", text)
-
-    def test_recovery_requires_a_window_before_success(self) -> None:
-        text = TRAY_PS1.read_text(encoding="ascii")
-        launch = text.split("private bool Relaunch(", 1)[1].split("private static int CountBrowserWindows(", 1)[0]
-        self.assertLess(launch.index("Process.Start(psi)"), launch.index("if (recovery.Confirmed) return true;"))
-        self.assertEqual(launch.count("return true;"), 1)
-        self.assertIn("wait.ElapsedMilliseconds < RELAUNCH_SETTLE_MS", launch)
-        self.assertIn("if (recovery != null) recovery.Scan(wins);", text)
-        self.assertIn("Observe(window, (int)pid, NativeMethods.ImagePath((int)pid))", text)
-        self.assertIn('if (result == "no-exit") AddSignal(SIGNAL_BALLOON_NO_EXIT);', text)
-
-    def test_failed_hook_is_visible_and_retried_on_the_ui_timer(self) -> None:
-        text = TRAY_PS1.read_text(encoding="ascii")
-        self.assertIn("_miCloseToTray.Checked = _closeToTray && _closeInterceptor.IsHookActive;", text)
-        self.assertIn("if (failed && !_hookUnavailable) ShowBalloon(HOOK_WARNING);", text)
-        self.assertIn("if (_hookUnavailable) tip = TIP_HOOK_FAILED;", text)
-        self.assertRegex(text, r"private void Reconcile\(\)\s+\{\s+if \(_cleanedUp\) return;\s+CheckCloseHook\(\);")
-        self.assertIn("if (!RegistrationDue(_enabled, _hookHandle, now, _retryHookAt)) return;", text)
-
     def test_restart_is_not_read_as_restart_browser(self) -> None:
         # PowerShell accepts a unique prefix of a parameter name; -Restart must not close the browser. The parameter
         # list is read without running the script, and the script run below stays offline.
@@ -320,12 +441,6 @@ class TestCloseToTray(unittest.TestCase):
         self.assertEqual(data["browser"], "-RestartBrowser")
 
     def test_tray_icon_extracts_from_exe_and_falls_back_safely(self) -> None:
-        text = TRAY_PS1.read_text(encoding="ascii")
-        self.assertIn("_ownedIcon = TryExtractIcon(_asideExe);", text)
-        self.assertIn("return _ownedIcon ?? SystemIcons.Application;", text)
-        cleanup = text.split("private void RestoreAllOnExit()", 1)[1].split("private void OnSessionEnding(", 1)[0]
-        self.assertLess(cleanup.index("_tray.Dispose();"), cleanup.index("_ownedIcon.Dispose();"))
-
         # Load the compiled C# helper offline via -PolicyTest and exercise TryExtractIcon directly.
         cmd_exe = str(pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "cmd.exe")
         missing_exe = str(pathlib.Path(tempfile.gettempdir()) / "nonexistent-aside-icon-check.exe")

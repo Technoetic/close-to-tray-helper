@@ -1,180 +1,270 @@
 # Close to Tray Helper
 
-> **[한국어 README 보기](README.ko.md)** · **[Visual Guide (한국어)](docs/VISUAL-GUIDE.md)** · **[Security Policy](SECURITY.md)** · **[Latest Release](https://github.com/Technoetic/close-to-tray-helper/releases/latest)**
+> **[한국어](README.ko.md)** · **[How it works](docs/HOW-IT-WORKS.md)** · **[Security](SECURITY.md)** · **[Latest release](https://github.com/Technoetic/close-to-tray-helper/releases/latest)**
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/visuals/hero.png">
-  <img src="docs/visuals/hero.gif" alt="Clicking the Close (X) button of the last Aside window hides it to the Windows system tray; clicking the tray icon restores it.">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/visuals/hero-en.png">
+  <img src="docs/visuals/hero-en.gif" alt="A click on the close button of the last Aside window hides it in the Windows system tray; a click on the tray icon brings it back.">
 </picture>
 
-**Unofficial Windows helper that keeps the Aside browser running in the system tray while CLI automation works.** Left-clicking `×` on the last window hides it from the taskbar without terminating the browser or its daemon; left-clicking the tray icon restores the same window.
+**Keeps the Aside browser running in the Windows system tray, so `aside` automation goes on after you close the window.** The × of the last browser window hides it. A click on the tray icon brings the same window back. For Windows 10 and 11.
 
-[Download Latest Release](https://github.com/Technoetic/close-to-tray-helper/releases/latest) · [Read `close-to-tray.ps1`](close-to-tray.ps1) · [Read `SECURITY.md`](SECURITY.md)
+- **You decide when the browser ends.** `Alt+F4` closes it as always. With two or more windows, × closes only the one you clicked. When the helper exits, every hidden window is back on the taskbar.
+- **It does not restart your browser** unless you switch that on. (Until v0.4.1 this was on by default; see [Memory restart](#memory-restart).)
+- **Nothing leaves your PC.** No network access, no keyboard hook, no record of clicks, nothing added to the browser. The helper is one PowerShell script that you can read.
+- **Menu and messages in English and Korean**, following the language of Windows. The installer speaks English.
 
-## Quick Install (Windows 10 / 11)
+**Do you need it?** Yes, if you use the `aside` command line tool, or let an AI agent use it, and tend to close the browser window: in our tests with Aside 1.0 the browser ended with its last window, and with it everything `aside` was doing. We have not tried that with Aside 2.0. No, if you only minimize the window, or if `aside` still answers after you have closed the last one.
 
-**Requirements:** Windows 10 or 11 (64-bit), installed Aside browser, built-in 64-bit Windows PowerShell 5.1, .NET Framework 4.x, and Windows Script Host. (32-bit PowerShell cannot inspect 64-bit browser processes.)
+This is an unofficial project. It is not made, supported or endorsed by the makers of Aside.
 
-1. Download **`close-to-tray-helper-0.4.1-windows.zip`** (slim package without the visual guide images) and optional **`SHA256SUMS.txt`** from [Latest Release](https://github.com/Technoetic/close-to-tray-helper/releases/latest), then extract the ZIP.
-2. Double-click **`install.cmd`** (or run `.\install.cmd` in PowerShell):
-   - Installs the tray helper and uninstaller to `%LOCALAPPDATA%\CloseToTrayHelper\app`.
-   - Automatically installs the `aside-repl` skill **only** for detected AI coding agents (Antigravity, Claude Code, Codex) — never creates folders for agents you do not use.
-   - Pass **`-AppOnly`** (or `-SkipSkills`) to install only the tray helper, **`-AllHosts`** to install skills for all three agents, or **`-Restart`** to automatically restart a running helper during upgrade.
-3. Launch the helper via `Win+R` (on Windows 11, check **Show hidden icons (`^`)** next to the clock; the tray icon and Startup shortcut load their icon from the detected `Aside.exe`, checking `%ProgramFiles%\Aside\Application\Aside.exe` first, and fall back to the default Windows icon when unavailable):
+## Install
+
+You need Windows 10 or 11 (64-bit) and the Aside browser. The parts it uses belong to Windows: 64-bit Windows PowerShell 5.1, .NET Framework 4 and Windows Script Host.
+
+1. Download **`close-to-tray-helper-0.5.0-windows.zip`** from the [latest release](https://github.com/Technoetic/close-to-tray-helper/releases/latest).
+2. Right-click the ZIP and choose **Extract All**. `install.cmd` does not work inside the ZIP preview.
+3. Double-click **`install.cmd`**. Windows may warn about a file from the Internet: choose **Run**, or **More info** and **Run anyway**. ([Check the download](#check-the-download) first if you like.)
+4. Start the helper: press `Win+R`, paste this line and press Enter.
 
 ```text
 %LOCALAPPDATA%\CloseToTrayHelper\app\close-to-tray-launch.vbs
 ```
 
-> **First test:** Open one Aside window, click its top-right `×`, then left-click the tray icon — the exact same window returns. To actually exit the browser, press `Alt+F4` on the last window.
+5. A message tells you where the icon is. Windows 11 puts new icons behind the **^** next to the clock; drag the icon out to keep it in view.
+
+The helper does not start by itself the next day. If you want that, right-click the icon and tick **Start at Windows sign-in**.
+
+> **Try it:** open one Aside window, click its ×, then click the tray icon. The same window returns.
+
+The installer also gives an [`aside-repl` skill](#skill-for-ai-coding-agents) to the AI coding agents it finds on your PC (Antigravity, Claude Code, Codex). `install.cmd -AppOnly` leaves that out.
+
+### Update
+
+Install the new release in the same way. Your settings stay. If the helper is running, use **`install.cmd -Restart`**: it ends the old helper, installs, and starts the new one. To type a command with an option, open the extracted folder in File Explorer, click into the address bar, type `cmd` and press Enter.
+
+From v0.3.0 to v0.4.1 automatic restart was on by default. If you update from one of these, the installer keeps it on for you; if you had switched it off, it stays off.
 
 ### Uninstall
 
-Run `uninstall.cmd` in the **installed app folder**, including for a custom `-AppDir`. From a separate release folder, specify `-AppDir` for a custom installation. The installer records the app and skill directories in its v2 manifest. When using the new removal script with a v1 custom install, supply the original `-SkillsDir` for its skills. Use `-AppOnly` to leave skills in place and `-KeepPrefs` to keep the default settings file.
+Press `Win+R`, paste **`%LOCALAPPDATA%\CloseToTrayHelper\app\uninstall.cmd`** and press Enter. It ends the helper, gives hidden windows back, and removes the program, its sign-in shortcut, its settings and the skills it installed. If you edited one of these files, it names the file and stops before it removes anything; `-Force` removes it too. The browser is not touched.
 
-Only a matching launcher shortcut and managed files are removed. Edits block removal unless explicitly accepted with `-Force`. Files are checked again after the wait. If a running helper cannot be matched to the requested install, close it from its own menu first. `install.cmd -Restart` checks that the new listener belongs to that installation within 20 seconds.
+With an option, use this line instead, with all its quotation marks. It leaves the window open, so that you can read the answer:
 
-## Optional `aside-repl` Skill (Antigravity · Claude Code · Codex)
-
-All three hosts share the same [skill and runner](.agents/skills/aside-repl/SKILL.md). Once installed, open a new conversation and ask: **"Read the first heading of https://github.com/Technoetic/close-to-tray-helper README."**
-
-| Tool | Trigger | Default User Skill Path |
-|---|---|---|
-| Antigravity (`agy`) | `/aside-repl` | `%USERPROFILE%\.gemini\config\skills\aside-repl` |
-| Claude Code | `/aside-repl` | `%USERPROFILE%\.claude\skills\aside-repl` |
-| Codex | `$aside-repl` | `%USERPROFILE%\.agents\skills\aside-repl` |
-
-Custom `CLAUDE_CONFIG_DIR` and `CODEX_HOME` paths (including symlinked/junctioned agent config directories) are respected automatically. [Antigravity skills](https://antigravity.google/docs/customization-discovery?tab=cli) · [Claude Code skills](https://code.claude.com/docs/en/skills) · [Codex skills](https://learn.chatgpt.com/docs/build-skills)
-
-**Direct PowerShell run** (requires running Aside, `aside` on `PATH`, and Python 3; default `--timeout 120` seconds):
-
-```powershell
-$skill = Join-Path $env:USERPROFILE '.gemini\config\skills\aside-repl'
-python "$skill\scripts\run_repl.py" "$skill\examples\readme-title.js"
+```text
+cmd /k ""%LOCALAPPDATA%\CloseToTrayHelper\app\uninstall.cmd" -KeepPrefs"
 ```
-
-Inspect the `stdout.txt` path reported in JSON to verify `{"heading":"Close to Tray Helper"}`. [View example](.agents/skills/aside-repl/examples/readme-title.js)
-
-On Windows the runner uses a separate Job Object for each CLI invocation. A timeout ends that job and returns 124. The runner waits for child writers to exit before hashing stdout and stderr. Commands already delivered to a separately running browser may still finish. Use the native CLI for scripts with shell metacharacters because Windows can interpret `.cmd` arguments.
-
-## How Close-to-Tray Decides
-
-If Windows rejects mouse hook registration, the menu becomes unchecked, the tooltip reports the failure and a balloon advises minimizing the window. Registration retries every five seconds while requested. The helper cannot detect every silent removal of a previously registered hook by Windows.
-
-```mermaid
-flowchart TD
-    A["Open Aside Window"] -->|"Alt+F4"| B["Close window normally"]
-    A -->|"Left-click ×"| C{"Close-to-tray ON and<br/>last window?"}
-    C -->|"Yes"| D["Hide to system tray"]
-    C -->|"No"| B
-    D -->|"Left-click tray icon"| E["Restore same window"]
-    classDef tray fill:#d9ff6b,color:#181724,stroke:#496900
-    class D tray
-```
-
-When two or more browser windows are open, clicking `×` closes that window normally. Minimizing (`-`) also moves the window to the tray.
-
-### Hide Modes
-
-| Mode (Tray Menu) | While Hidden | If Helper Process Is Force-Killed |
-|---|---|---|
-| **DeleteTab** (default, recommended) | Minimizes the window and removes its taskbar button (`ITaskbarList::DeleteTab`). | Relaunching the helper finds the minimized window cleanly. |
-| **HideWindow** (experimental) | Hides the window with `SW_HIDE` (removed from taskbar and `Alt+Tab`). | A restarted helper cannot see previously `SW_HIDE` windows; restart the browser from Task Manager. |
-
-Normal exit (tray menu or `-Stop`) and Windows logoff restore all hidden windows and unhook the mouse hook.
-
-## Memory Restart (Shared-Memory Leak)
-
-Some Aside builds (observed on `1.0.1116.2`) keep opening 128 KiB pagefile-backed shared-memory sections in the main browser process and never close them: about 60 per minute, roughly 10 GB of commit per day ([upstream report](https://github.com/at-inc/docs/issues/18)). That memory counts toward the Windows commit limit but appears in no process's private bytes, so Task Manager does not show it, and it is released only when the browser exits. Because this helper keeps the browser running for days, the leak can fill the commit limit, after which other programs fail with out-of-memory errors.
-
-The helper therefore restarts the browser while you are away:
-
-| Step | What happens |
-|---|---|
-| Measure (every 60 s) | Reads the largest `SharedCommitUsage` among the browser's processes (Windows 10 or 11 version 22H2 with the September 2023 update or later; on older versions the tray shows the value as unavailable). Processes are opened with `PROCESS_QUERY_LIMITED_INFORMATION`, and their memory is never read. The tray menu shows the value; the helper counts 1 GB as 1024³ bytes. |
-| Decide | Restarts only when the value reaches **4 GB** (or, when `restartAfterHours` is set, the browser's uptime reaches it), the browser has **one window and it is in the tray**, no Aside CLI process is running or has run in the last **15 minutes** (counted from the helper's own start at the earliest), nothing is full-screen and no presentation mode is on, the browser is **not playing or recording sound** (asked of Windows only when everything else says restart), and there has been no keyboard or mouse input for **10 minutes**. A hidden browser window counts too: with two or more windows a normal close would let the browser restore only the last one, so the helper does not restart then. |
-| Close | Posts `WM_CLOSE` to the browser's windows (a normal close, never a forced kill) and waits up to 60 s for the browser process to exit, plus another 60 s when no window is left but the process is still shutting down. |
-| Reopen | Starts the same browser executable that was running (the configured or detected `Aside.exe` if its path cannot be read) with `--restore-last-session`. The reopened window can appear for a moment before the helper minimizes it back to the tray (at most twice, so a window you bring back stays open). |
-
-Automatic restart requires a completed audio check showing no active playback or recording. A failed or incomplete check, an answer at least five seconds old, or a changed process group defers the restart. The manual command still ignores the audio check.
-
-After an accepted launch the helper allows 30 seconds to observe a main window from the expected executable. The owner PID and window handle must stay the same across three consecutive scans. An unconfirmed window triggers a warning and the failure backoff. A confirmed window does not guarantee that individual tabs or form contents were restored.
-
-After a successful restart, automatic restarts pause for 1 hour; after a failed one, for 6 hours. These pauses, like the mark described under "keeps running without windows" below, are kept in memory only: a helper that has just started has none of them.
-
-- **Restart now:** **브라우저 다시 시작 (메모리 정리)** in the tray menu, or `-RestartBrowser`, restarts at once, whatever the memory, idle time, sound or window state. A balloon explains a refusal: two or more browser windows, a hidden browser window (only quitting the browser frees its memory then), an Aside CLI process running, no browser running or no browser window, a start or restart already in progress (up to 30 minutes while a page prompt waits for an answer), or no executable to start the browser again (then nothing is closed). A window that was on screen comes back on screen.
-- **A window that does not close** (for example a "Leave site?" prompt): the helper shows the window, tells you with a balloon and waits up to 30 minutes. If the browser closes within that time, because you chose Leave or closed the browser yourself, the helper starts it again. If you choose Cancel, the browser stays as it is, but for the rest of the 30 minutes closing it still reopens it and the immediate restart is unavailable; after 30 minutes the helper stops waiting and does not try again for 6 hours, and closing the browser after that does not reopen it. If you stop the helper while it waits, it does not reopen the browser either.
-- **A browser that keeps running without windows** (for example a "keep running in the background" setting): the helper opens a window again, tells you with a balloon, and does not restart that browser process again automatically, because its memory was not released.
-- **Stopping the helper during a restart:** while the browser is closed and not yet open again, the helper finishes the restart before it exits. The tray menu's exit item is unavailable then, and an exit request (`-Stop`, for example) takes effect once the browser is open again, normally within three minutes. `-Stop` itself returns at once, so wait until the helper has exited before you start it again; `install.ps1 -Restart` and `uninstall.ps1` wait up to 190 s and say so when it takes longer. The reopened window then shows normally, because no tray icon is left to keep it in. When Windows signs out or shuts down during a restart and confirms it within about 5 seconds, the browser is not started again; when the sign-out is cancelled, it is.
-- **Warning balloon:** when the value reaches twice the threshold (8 GB with the defaults, also while automatic restart is off) and no restart can happen, a balloon suggests restarting from the menu, at most once an hour.
-- **Settings in `prefs.json`:** `autoRestart` (JSON `true` or `false`; default `true`), `restartAtGB` (default `4`; `0` turns the memory trigger off; otherwise 0.5–1024), `restartAfterHours` (default `0` = off; otherwise 1–720: also restart once the browser has run that many hours, even when the memory value is below the threshold; meant for Windows versions where the memory value is unavailable), `restartIdleMinutes` (default `10`; 1–1440). The three numbers may also be written as strings such as `"6.5"`. A missing value, a value of another type or one outside its range falls back to the default without affecting the other keys. The helper reads the file when it starts and rewrites it when you change a setting from the tray menu, so edit it while the helper is stopped.
-- **Earlier v0.3.0 field test** on Windows 11 (build 26300) with Aside `1.0.1116.2`, always with the restart requested by hand (with `-RestartBrowser`; the tray item runs the same code) and in the default DeleteTab mode. On an earlier build of this release, restarts with one window in the tray started a new browser process within about a second, reopened the same 7 tabs and kept the window in the tray at every check during the next minute; in one of them the main browser process's shared commit went from 0.48 GB (the last 5-minute sample, 4½ minutes before the restart) to 0.12 GB (36 seconds after it). A restart request was refused while an Aside CLI command was running and while two windows were open. A stop request sent 0.2 s after a restart request made the helper exit only after the browser was open again (with no restart in progress it exits within about 70 ms). Later builds, the final code among them (run in the author's local copy, whose restart code is identical), repeated the restart with the window in the tray: the same 7 tabs came back and the window was in the tray at every check during the next minute (a blank tab that was also open before the final-code restart did not come back); with the final code the new browser process started about a second after the request. Not run live, among others: HideWindow mode, the automatic trigger (threshold, idle time and sound check), the wait for a page prompt, a browser that keeps running without windows and a sign-out during a restart; the `-PolicyTest` table checks the decisions of the automatic trigger. Whether a restart can briefly take the foreground was not measured.
 
 <details>
-<summary><strong>CLI Options & Startup Shortcut</strong></summary>
+<summary><strong>Options of install.cmd and uninstall.cmd</strong></summary>
 
-```powershell
-# Run directly in current session (-STA required)
-$helper = Join-Path $env:LOCALAPPDATA 'CloseToTrayHelper\app\close-to-tray.ps1'
-powershell -NoProfile -ExecutionPolicy Bypass -STA -File "$helper"
-
-# Optional: start automatically at Windows sign-in
-powershell -NoProfile -ExecutionPolicy Bypass -File "$helper" -InstallStartup
-```
-
-| Option | Behavior |
+| `install.cmd` | |
 |---|---|
-| `-Mode DeleteTab` / `-Mode HideWindow` | Set and persist hide mode in `%LOCALAPPDATA%\CloseToTrayHelper\prefs.json`. |
-| `-CloseToTray` / `-NoCloseToTray` | Enable or disable last-window `×` interception and persist. |
-| `-StartAside` | Launch the browser when starting this helper instance. |
-| `-Show` / `-Hide` / `-Toggle` / `-Stop` | Send IPC command to the running helper (`running` and `sent` report whether a listener received it). `-Stop` returns at once; while a restart is closing or reopening the browser, the helper exits when that step ends (normally right after the browser is open again). |
-| `-InstallStartup` / `-UninstallStartup` | Create or remove `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Close To Tray Helper.lnk`. |
-| `-AsideExe <path>` / `-AsideUpScript <path>` | Override browser binary or optional launch helper script. A memory restart starts the executable that was running and uses `-AsideExe` only when that path cannot be read; it never runs the launch script. |
-| `-PrefsPath <file>` / `-StartupDir <dir>` | Override settings file or Startup directory. |
-| `-RestartBrowser` | Ask the running helper to restart the browser now (normal close, then reopen with `--restore-last-session`). |
-| `-PolicyTest` | Check the restart decision table and how `prefs.json` is read; shows no window. |
-| `-Restart` | Not an option of this script (`-Restart` belongs to `install.cmd`): prints a hint and exits with code 2 instead of being read as an abbreviation of `-RestartBrowser`. |
-| `-SelfTest` / `-Json` | Run offline Win32 self-test / emit machine-readable JSON. |
+| `-AppOnly` or `-SkipSkills` | Install only the tray helper. Skills that are already there stay as they are. |
+| `-AllHosts` | Install the skill for all three agents, even if their folders do not exist yet. |
+| `-SkillsDir <folder>` | Install the skill into this folder instead. Several folders go into one pair of quotation marks: `-SkillsDir "C:\a,C:\b"`. |
+| `-AppDir <folder>` | Install the helper somewhere else than `%LOCALAPPDATA%\CloseToTrayHelper\app`. The settings are still in `%LOCALAPPDATA%\CloseToTrayHelper\prefs.json`, and the uninstaller of such a copy leaves that file. |
+| `-Restart` | End the running helper and start the new one. If none is running, start it. |
+| `-Repair` | For an installation whose list of files is missing or damaged. The old files move to a backup folder next to it, then everything is installed again. The uninstaller leaves that folder and tells you where it is. |
 
-Single-instance lock uses `Local\Close-To-Tray-Helper`.
+| `uninstall.cmd` | |
+|---|---|
+| `-KeepPrefs` | Keep `prefs.json`. |
+| `-AppOnly` or `-SkipSkills` | Leave the skills. |
+| `-Force` | Also remove files that you changed. |
+| `-AppDir <folder>` | Needed only when you run it from a release folder and the helper was installed somewhere else than usual. |
+| `-SkillsDir <folder>`, `-StartupDir <folder>` | For skills of installations made before v0.4.0, and for a shortcut in another folder. |
+
+Installed files are recorded with their SHA-256. The installer never overwrites a file that is not its own or that you edited: it leaves that skill out and says so, or it stops before it changes anything. If the helper runs from another folder, both leave it alone and say so.
 
 </details>
 
-## Close Button Detection & Safety Disclosures
+### Check the download
 
-![Distinguishing tab close buttons from the window close button](docs/visuals/data-uia-button.png)
+Releases cannot be changed after they are published. With the [GitHub CLI](https://cli.github.com/):
 
-Tab `×` buttons continue to close tabs normally. The helper monitors global left-clicks via `WH_MOUSE_LL`, first checks a bounded UI Automation cache for the rightmost top-corner window Close button (skipping web `Document` subtrees), and falls back to `WM_NCHITTEST` → `HTCLOSE`. Zero keyboard hooking, zero click logging, zero network calls, zero DLL injection. See [SECURITY.md](SECURITY.md) for the full threat model.
+```powershell
+gh release verify v0.5.0 --repo Technoetic/close-to-tray-helper
+gh release verify-asset v0.5.0 .\close-to-tray-helper-0.5.0-windows.zip --repo Technoetic/close-to-tray-helper
+```
 
-- **Mouse stutter on hung browser:** `WH_MOUSE_LL` runs on the helper UI thread. Uncheck **닫기(×) 클릭 시 트레이로 숨기기** in the tray menu to unhook immediately.
-- **AV / EDR warnings:** Unsigned hidden PowerShell, `WH_MOUSE_LL`, and Startup shortcuts can trigger security alerts. Review the source and your organization policy first.
-- **Memory restart closes and reopens the browser:** With the default settings the helper may restart the browser while you are away, when its one window is in the tray, it plays no sound and there has been no input for 10 minutes (see [Memory Restart](#memory-restart-shared-memory-leak)). It asks the window to close normally and never kills a process, so whatever a normal close would lose (for example unsaved text in a web form) is lost here too. Turn it off from the tray menu.
-- **Test environment & unofficial status:** The v0.3.0 field test ran on Windows 11 with Aside `1.0.1116.2`. On the test PC, Aside registered no native tray icon and closing the last window stopped `aside-daemon.exe`. Aside's public docs checked on 2026-11-21 did not document a hide-to-tray option, though changelogs mention Windows tray menus and `keep-tasks-running`; behavior on other versions may differ. Unofficial project, not affiliated with or endorsed by the makers of Aside.
+Without it, compare `Get-FileHash .\close-to-tray-helper-0.5.0-windows.zip` with `SHA256SUMS.txt` of the release.
+
+## Everyday use
+
+| You do this | This happens |
+|---|---|
+| Click × on the only window | It goes to the tray. The browser and its command line tool keep working. |
+| Click × on one of several windows | That window closes, as always. |
+| Minimize a window | It goes to the tray too. |
+| Click the tray icon | The window comes back. Another click hides it again. |
+| `Alt+F4`, or × in the taskbar preview | The browser closes, as always. |
+| Exit the helper from its menu | Hidden windows are back on the taskbar, minimized. The browser stays open. |
+
+A hidden browser draws less often. Open the window when you want to watch an animation.
+
+### The tray menu
+
+Right-click the icon.
+
+<img src="docs/visuals/menu-en.png" width="365" alt="The tray menu in English, on Windows 11">
+
+| Item | |
+|---|---|
+| **Open browser window** | Bring the window back. |
+| **Hide to tray now** | Hide an open window. |
+| **Start browser (to tray)** | Start Aside without its window in the way. |
+| **Memory held by the browser: …** | Memory that only a restart frees (see below). |
+| **Automatic restart: …** | Whether it is on, and what it waits for. After a restart, a second line says how it went. |
+| **Restart browser (free memory)** | Restart now and open the same tabs. |
+| **Restart automatically while away when memory is high** | Off until you tick it. |
+| **Hiding: taskbar button only (recommended)** | Windows still lists the browser under `Alt+Tab`. |
+| **Hiding: completely (also from Alt+Tab)** | The window is nowhere but in the tray. |
+| **Close button (×) hides to tray** | Untick it to give × back its usual meaning. This also removes the mouse hook. |
+| **Start at Windows sign-in** | Adds or removes a shortcut in your Startup folder. |
+| **Start the browser with the helper** | Both start together. |
+| **Exit tray helper 0.5.0 (restore windows)** | Ends the helper and shows its version. |
+
+Both ways of hiding give every window back to the taskbar when the helper exits and when you sign out. If the helper was killed, start it again and click its icon: the window comes back.
+
+## Memory restart
+
+Some versions of Aside (seen on `1.0.1116.2`) keep [shared memory that is freed only when the browser ends](https://github.com/at-inc/docs/issues/18), about 10 GB a day. Task Manager does not show it, yet it counts toward the memory limit of the whole PC, and a helper that keeps the browser open for days makes it worse. In our own measurement Aside 2.0 no longer did this (0.09 GB after 106 hours), so look at the memory line in the menu before you switch anything on. A message also tells you when the browser holds 8 GB or more.
+
+**Restart browser (free memory)** in the menu restarts at once. **Restart automatically while away when memory is high** does it for you, and only when all of this is true:
+
+- the browser holds 4 GB or more of that memory;
+- it has exactly one window, and that window is in the tray;
+- nobody has used the keyboard or mouse for 10 minutes;
+- the `aside` command line tool has not run for 15 minutes;
+- nothing is full-screen, and the browser plays and records no sound.
+
+The helper asks the window to close, as if you had closed it. It never kills a process. Then it starts the same browser again with its last session, and the window goes back to the tray.
+
+> [!WARNING]
+> A restart loses what closing the browser loses: text you typed but did not save, incognito windows, and AI tasks that run inside the browser. The helper can see the `aside` command line tool at work, but not a task you started in the browser window.
+
+If a page asks whether you really want to leave, the helper shows the window and waits for your answer. The details, all time limits and the reasons for not restarting are in [How it works](docs/HOW-IT-WORKS.md#memory-restart).
+
+## If something is not right
+
+| What you see | What to do |
+|---|---|
+| No icon next to the clock | Look behind **^**. Or start the helper again: if it is running, it says so. |
+| × closes the browser | It hides only the last window, and only × in the window itself, not in the taskbar preview. Check that **Close button (×) hides to tray** is ticked. If a browser update moved the button, please open an issue; minimizing always works. |
+| The menu says "not working" next to the × item | Windows refused the mouse hook, or security software did. The helper tries again every 5 seconds. Minimize the window meanwhile. |
+| The browser restarted while you were away | Automatic restart is on. Untick it in the menu. |
+| "Memory held by the browser: cannot be measured" | Windows gives this number since Windows 10 22H2 and Windows 11 22H2 with the September 2023 update. On older versions, restart by hours instead: set `restartAfterHours`, and tick automatic restart in the menu. |
+| The mouse hesitates when you click | Untick **Close button (×) hides to tray**. If that helps, please open an issue. |
+| Antivirus software or your company's security tool warns | A hidden PowerShell window, a mouse hook and a Startup shortcut look suspicious to such tools, and the script is not signed. Read [SECURITY.md](SECURITY.md) and ask your administrator before you allow it. |
+| A second start with options changes nothing | One helper runs at a time. A message says that the options were not used; on a command line you also see which ones, and exit code 3. Use the menu, or `-Stop` first. |
+| `install.cmd` reports a missing or damaged list of files | Run `install.cmd -Repair`. If the message names a skill folder, `install.cmd -AppOnly` updates the helper without it. |
+
+## Settings and commands
+
+Settings are in `%LOCALAPPDATA%\CloseToTrayHelper\prefs.json`, which the helper writes on its first start. The menu changes most of them. Exit the helper before you edit the file, because it writes the file again when you use the menu. A value it cannot use falls back to the default; the others stay in force. If the file as a whole cannot be read, a message says so, the defaults apply, and the file stays as it is. Only when you choose something in the menu does the helper write a new one; it keeps the old one as `prefs.json.bad`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `"DeleteTab"` | `"DeleteTab"` removes the taskbar button, `"HideWindow"` hides the window completely. |
+| `closeToTray` | `true` | × of the last window hides it. |
+| `autoStartAside` | `false` | Start the browser with the helper. |
+| `autoRestart` | `false` | Restart automatically while you are away. |
+| `restartAtGB` | `4` | Memory that triggers it: 0.5 to 1024, or `0` to ignore memory. |
+| `restartAfterHours` | `0` | Also restart when the browser has run this long: 1 to 720 hours, `0` = off. |
+| `restartIdleMinutes` | `10` | Minutes without keyboard and mouse: 1 to 1440. |
+| `restartCliQuietMinutes` | `15` | Minutes without the `aside` command line tool: 1 to 1440. |
+| `language` | `"auto"` | `"en"`, `"ko"`, or `"auto"` for the language of Windows. |
+| `asideExe` | `""` | Where Aside is, if it is not in its usual folder. The helper fills this in when it sees the browser running. |
+| `welcomeShown` | `false` | The first message has been shown. |
+
+```powershell
+$helper = "$env:LOCALAPPDATA\CloseToTrayHelper\app\close-to-tray.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -STA -File $helper -Stop
+```
+
+This is how you send a command such as `-Stop` or `-Show` to the running helper. An option that changes a setting starts a helper instead. Start that one in the background, after the old one has ended:
+
+```powershell
+wscript.exe "$env:LOCALAPPDATA\CloseToTrayHelper\app\close-to-tray-launch.vbs" -Language en
+```
+
+<details>
+<summary><strong>All options of close-to-tray.ps1</strong></summary>
+
+| Option | |
+|---|---|
+| `-Show`, `-Hide`, `-Toggle` | Tell the running helper what to do. The answer says whether a helper was `running` and whether the message was `sent`. |
+| `-Stop` | Give the windows back and end the helper. The command returns at once; during a browser restart the helper ends when the browser is open again. |
+| `-RestartBrowser` | Restart the browser now, like the menu item. |
+| `-StartAside` | Start the browser too. |
+| `-InstallStartup`, `-UninstallStartup` | Add or remove the shortcut in your Startup folder. |
+| `-Mode DeleteTab`, `-Mode HideWindow` | Choose how to hide, and keep that. |
+| `-CloseToTray`, `-NoCloseToTray` | Switch the × function on or off, and keep that. |
+| `-Language en`, `ko` or `auto` | Choose the language, and keep that. |
+| `-AsideExe <file>` | Where Aside is; the helper remembers it. The order is: this option, the environment variable `ASIDE_EXE`, `asideExe` in the settings, then `Aside\Application\Aside.exe` in `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%LOCALAPPDATA%`. |
+| `-AsideUpScript <file>` | A script of your own that starts the browser. Without this option the helper uses `aside-up.ps1` next to itself, if there is one. |
+| `-PrefsPath <file>`, `-StartupDir <folder>` | Use another settings file or Startup folder. |
+| `-PolicyTest`, `-SelfTest` | Check the decisions, or the mouse hook with three small test windows. |
+| `-Json` | Print the result as JSON. |
+| `-Restart` | Not an option here (it belongs to `install.cmd`). It prints a hint and ends with exit code 2, so that it is never taken for `-RestartBrowser`. |
+
+Exit codes: 0 done, 1 a self-test failed or an option does not exist, 2 the option `-Restart`, 3 a second start could not apply its options.
+
+</details>
+
+## Skill for AI coding agents
+
+The [`aside-repl` skill](.agents/skills/aside-repl/SKILL.md) lets an agent read or operate a page in your running Aside browser. It works with and without the tray helper. Open a new conversation and try: *"Read the first heading of the README at https://github.com/Technoetic/close-to-tray-helper."*
+
+| Agent | Call it with | Folder |
+|---|---|---|
+| Antigravity (`agy`) | `/aside-repl` | `%USERPROFILE%\.gemini\config\skills\aside-repl` |
+| Claude Code | `/aside-repl` | `%USERPROFILE%\.claude\skills\aside-repl`, or below `CLAUDE_CONFIG_DIR` |
+| Codex | `$aside-repl` | `%USERPROFILE%\.agents\skills\aside-repl`, or below `CODEX_HOME` |
+
+It needs the `aside` command line tool on `PATH` and Python 3.9 or newer. You can also call its runner yourself:
+
+```powershell
+$skill = "$env:USERPROFILE\.claude\skills\aside-repl"
+python "$skill\scripts\run_repl.py" "$skill\examples\readme-title.js"
+```
+
+The runner writes the output to two files and prints where they are, with their SHA-256. A call ends after 120 seconds (`--timeout`) together with everything it started. If `aside` is a `.cmd` file on your PC, scripts with line breaks or characters such as `&` are refused, because Windows would cut or run them; the native `aside.exe` takes them all, up to about 30,000 characters.
+
+> [!IMPORTANT]
+> The skill works inside your own signed-in browser. Read a script before you let an agent run it on a page where you are signed in.
+
+## Safety
+
+The helper watches the left mouse button to recognise a click on the × of the last Aside window; it stores no clicks and no keys. To find the browser it reads the file path of each running program. From the browser it also reads memory counters, start time and command line. It cannot read or change what is in their memory. The [security policy](SECURITY.md) lists every access, what an attacker with your account could do with it, and how to report a problem privately.
 
 ## Tests
 
 ```powershell
-# Default suite (46 tests covering PowerShell syntax/ASCII, IPC, Startup shortcut, tray icon extraction
-# and fallback, restart decision table, prefs validation, least-privilege and never-kill checks,
-# smart installer & uninstaller, run_repl.py timeout/guards, deterministic slim ZIP)
 python -m unittest discover -s tests -v
-
-# Full suite including live desktop WinForms hook/UIA self-test (47 tests)
-$env:CLOSE_TO_TRAY_SELFTEST = '1'
-python -m unittest discover -s tests -v
+python tests/broken_copies.py
 ```
 
-Tests that run the uninstaller or the ZIP install round trip skip themselves while a Close to Tray Helper runs in the same session, because the uninstaller would stop it; CI runs them all.
+The first line runs the real controller against real windows on a separate, invisible desktop, so it does not disturb a helper or browser you are using. The second breaks a copy of the helper, its installer and the skill's runner in more than 140 ways and checks that the tests notice each one. GitHub Actions runs the first on Windows Server 2022, Windows Server 2025 and Windows 11 (ARM64), and the second on Windows Server 2025. It also drives the helper with real mouse clicks on a real desktop, with a stand-in for the browser.
 
-## Changelog & License
+With the real Aside 2.0 this version was only checked by reading: on one Windows 11 PC it found the close button in 8 of 8 tries, and nothing was clicked. Nobody has reported a test on a Windows 10 PC yet; Windows Server 2022, which has the same taskbar, passes. [What was tested and how](docs/HOW-IT-WORKS.md#what-was-tested)
 
-- **[v0.4.1 · 2026-12-13](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.4.1)** — Use the executable icon from the detected `Aside.exe` (`%ProgramFiles%\Aside\Application\Aside.exe` first, or `-AsideExe` / `ASIDE_EXE`) for the system tray icon and Startup shortcut, disposing the extracted handle on exit and falling back to the default Windows icon when no local executable is found.
-- **[v0.4.0 · 2026-12-12](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.4.0)** — Require confirmed silence and a stable reopened window. Report and retry hook registration failures. Match uninstall targets to their owner and finish CLI child processes before returning output hashes.
+Would you like to change something? [CONTRIBUTING.md](CONTRIBUTING.md) says how, and how a release is made.
 
-- **[v0.3.0 · 2026-11-25](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.3.0)** — Added memory restart: the helper measures the browser's leaked shared memory (`SharedCommitUsage`) and, at 4 GB, with the browser's one window in the tray, no Aside CLI activity for 15 minutes, nothing full-screen, no sound from the browser and 10 idle minutes, closes the browser normally and reopens it with `--restore-last-session` (tray menu toggle, immediate restart item, `-RestartBrowser`, `-PolicyTest`, four new `prefs.json` keys). An exit asked for while the browser is closed for a restart takes effect once it is open again; `install.ps1 -Restart` and `uninstall.ps1` wait up to 190 s for that and warn when the helper is still running. Fixed `prefs.json` reading: a file without a `mode` key no longer drops every other setting.
-- [v0.2.1 · 2026-11-22](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.2.1) — Added Windows GitHub Actions CI, `SECURITY.md`, deterministic slim Windows release ZIP + `SHA256SUMS.txt`, smart agent-detecting installer (`-AppOnly`/`-SkipSkills`/`-AllHosts`/`-Restart`, symlinked agent config support, running-instance notice), `uninstall.cmd`/`uninstall.ps1`, `run_repl.py` timeout & unit tests, fixed `-InstallStartup -Json` `icon_exe`, IPC listener detection, and 3-tooltip self-test check, synced `docs/VISUAL-GUIDE.md` & diagrams, and added bilingual English/Korean READMEs.
-- [v0.2.0 · 2026-11-21](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.2.0) — Added Windows bundle installer and shared `aside-repl` skill for Antigravity, Claude Code, and Codex.
-- [v0.1.1 · 2026-11-21](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.1.1) — Neutral Windows icons, `[close-to-tray]` output prefix, and evidence-scoped README.
-- [v0.1.0 · 2026-11-21](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.1.0) — Initial public release.
+## Changes
+
+- **[v0.5.0](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.5.0)** · 2026-12-24
+  - **Automatic restart is off for new installations.** Existing ones keep their setting. The menu now shows what a restart waits for and how the last one went.
+  - English menu and messages next to Korean. A first message says where the icon is.
+  - × hides the window even when the browser is busy, right after it was moved or restored, and right after another window closed. Windows can drop the mouse hook without notice; the helper now sees that and sets it again.
+  - If the helper was killed, a new one finds the windows hidden with **Hiding: completely** again, and a maximized window comes back maximized. A browser that hangs no longer blocks the menu.
+  - A restarted browser keeps its profile and other switches. Failures are reported instead of ignored, and common errors of the installer say what to do.
+  - An idle helper uses about a thirteenth of the processor time it used before.
+  - Options that do not exist are refused. `install.cmd -Restart` and `uninstall.cmd` find the running helper. (**In v0.4.1 they do not:** exit the helper from its menu before you run the old uninstaller.) New: `-Repair`.
+  - The skill's runner never starts an `aside` from the current folder, refuses scripts that a `.cmd` file would change, and ends its child processes when it is killed.
+- **[v0.4.1](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.4.1)** · 2026-12-13: The tray icon and the Startup shortcut use the icon of the installed `Aside.exe`.
+- **[v0.4.0](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.4.0)** · 2026-12-12: A restart needs confirmed silence and a window that stays. A refused mouse hook is shown and tried again. The uninstaller removes only what belongs to its own installation.
+- **[v0.3.0](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.3.0)** · 2026-11-25: Memory restart. Older versions: [all releases](https://github.com/Technoetic/close-to-tray-helper/releases).
 
 [MIT License](LICENSE)
