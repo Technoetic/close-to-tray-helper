@@ -1095,7 +1095,9 @@ class TestBundleInstall(unittest.TestCase):
                 "@{ ModuleVersion='7.0.0.0'; GUID='%s'; PowerShellVersion='3.0'; CompatiblePSEditions=@('Core');"
                 " NestedModules='Missing.Core.dll'; CmdletsToExport=@('%s'); FunctionsToExport=@() }"
                 % (uuid.uuid4(), "','".join(exported.split())), encoding="ascii")
-        self.env["PSModulePath"] = str(poison)
+        # os.environ has upper-case names on Windows. Another spelling would be a second variable: Python 3.9
+        # hands both to the child, and Windows takes the first.
+        self.env["PSMODULEPATH"] = str(poison)
         check = self.powershell("Join-Path a b")
         self.assertNotEqual(check.returncode, 0, "the poisoned module path must break a plain command")
         return poison
@@ -1133,11 +1135,11 @@ class TestBundleInstall(unittest.TestCase):
             "[IO.File]::Move(\"$PSScriptRoot\\part\", \"$PSScriptRoot\\result\")\n", encoding="ascii")
         result = folder / "result"
         self.poison_module_path()
-        for value in (self.env["PSModulePath"], None):
+        for value in (self.env["PSMODULEPATH"], None):
             with self.subTest(module_path=value):
-                self.env.pop("PSModulePath", None)
+                self.env.pop("PSMODULEPATH", None)
                 if value:
-                    self.env["PSModulePath"] = value
+                    self.env["PSMODULEPATH"] = value
                 subprocess.run(["wscript.exe", "//B", "//Nologo", str(folder / "close-to-tray-launch.vbs"), "a b", "c"],
                                env=self.env, cwd=self.root, timeout=30, check=True)
                 self.wait_for(result.exists, "launched script wrote its result")

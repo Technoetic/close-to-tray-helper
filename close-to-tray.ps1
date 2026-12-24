@@ -4124,7 +4124,8 @@ namespace CloseToTrayHelper
                 interceptor.UpdateTrackedWindows(new[] { f1.Handle });
 
                 RECT closeRect;
-                uiaCloseFound = WaitForUiaCloseRect(interceptor, f1.Handle, out closeRect, 2500);
+                // The first use of UI Automation can take several seconds on a PC that is busy or has just started.
+                uiaCloseFound = WaitForUiaCloseRect(interceptor, f1.Handle, out closeRect, 15000);
                 if (uiaCloseFound)
                 {
                     var closePt = new POINT
@@ -4160,7 +4161,7 @@ namespace CloseToTrayHelper
                     // Restore UIA cache asynchronously while pumping UI thread.
                     interceptor.TriggerUiaRefreshAsync(f1.Handle);
                     RECT dummyRect;
-                    WaitForUiaCloseRect(interceptor, f1.Handle, out dummyRect, 1500);
+                    WaitForUiaCloseRect(interceptor, f1.Handle, out dummyRect, 15000);
 
                     // 3. Click on center client area must pass through untouched.
                     RECT wr1;
@@ -4207,7 +4208,7 @@ namespace CloseToTrayHelper
                         // track both windows before testing the actual hit.
                         interceptor.UpdateTrackedWindows(new[] { f2.Handle });
                         RECT cr2;
-                        if (WaitForUiaCloseRect(interceptor, f2.Handle, out cr2, 2500))
+                        if (WaitForUiaCloseRect(interceptor, f2.Handle, out cr2, 15000))
                         {
                             interceptor.UpdateTrackedWindows(new[] { f1.Handle, f2.Handle });
                             var pt2 = new POINT { X = (cr2.Left + cr2.Right) / 2, Y = (cr2.Top + cr2.Bottom) / 2 };

@@ -35,6 +35,7 @@ REPO = pathlib.Path(os.environ.get("CTT_REPO") or HERE.parent).resolve()
 ENABLED = sys.platform == "win32" and os.environ.get("CLOSE_TO_TRAY_DESKTOP") == "1"
 EXPECT_FAIL = set(os.environ.get("CTT_EXPECT_FAIL", "").split())
 REPEAT = int(os.environ.get("CTT_REPEAT") or 0)
+TRIES = 3
 RELEASE = os.environ.get("CTT_RELEASE_VERSION") or "0.4.1"
 RELEASE_URL = "https://github.com/Technoetic/close-to-tray-helper/releases/download/v{0}/{1}"
 
@@ -72,22 +73,31 @@ def desktop_case(method):
     """Collects evidence when a case fails, and turns the known failures of CTT_EXPECT_FAIL around.
 
     unittest.expectedFailure is not used because it would also accept a test that could not create its situation.
+    A case that could not create its situation (another program was in the way) says nothing about the helper, so it
+    starts again, up to TRIES times. A case in which the helper did something wrong never gets a second try.
     """
     number = case_number(method.__name__)
 
     @functools.wraps(method)
     def wrapper(self):
-        started = time.monotonic()
-        try:
-            method(self)
-        except Exception as error:
-            result = "inconclusive" if isinstance(error, Inconclusive) else "failed"
-            print(f"\nCASE {number} {result} after {time.monotonic() - started:.1f} s", flush=True)
-            traceback.print_exc(file=sys.stdout)
-            self.print_evidence(method.__name__)
-            if number in EXPECT_FAIL and isinstance(error, AssertionError):
-                self.skipTest(f"known failure of this version: {error}")
-            raise
+        for attempt in range(1, TRIES + 1):
+            started = time.monotonic()
+            try:
+                method(self)
+                break
+            except Exception as error:
+                unclear = isinstance(error, Inconclusive)
+                print(f"\nCASE {number} {'inconclusive' if unclear else 'failed'} after "
+                      f"{time.monotonic() - started:.1f} s", flush=True)
+                traceback.print_exc(file=sys.stdout)
+                self.print_evidence(method.__name__)
+                if number in EXPECT_FAIL and isinstance(error, AssertionError):
+                    self.skipTest(f"known failure of this version: {error}")
+                if not unclear or attempt == TRIES:
+                    raise
+            print(f"CASE {number} starts again", flush=True)
+            self.doCleanups()
+            self.setUp()
         print(f"\nCASE {number} passed in {time.monotonic() - started:.1f} s", flush=True)
         if number in EXPECT_FAIL:
             self.fail("passed although CTT_EXPECT_FAIL names it as a known failure")
@@ -106,8 +116,7 @@ class DesktopCase(unittest.TestCase):
                                f"({', '.join(others) or 'helper'}). These tests need a desktop of their own.")
         cls.compiled = desktop.temp_folder()
         cls.addClassCleanup(shutil.rmtree, cls.compiled, True)
-        for moved in desktop.prepare_desktop():
-            print("moved out of the way:", moved)
+        desktop.prepare_desktop()  # before the first window of this process: it also sets the DPI awareness
         desktop.compile_browser(cls.compiled)
         cls.uia = desktop.UiAutomation()
         cls.addClassCleanup(cls.uia.close)
@@ -116,6 +125,8 @@ class DesktopCase(unittest.TestCase):
         cls.artifacts.mkdir(parents=True, exist_ok=True)
 
     def setUp(self):
+        for moved in desktop.prepare_desktop():
+            print("moved out of the way:", moved)
         self.work = desktop.temp_folder()
         self.addCleanup(shutil.rmtree, self.work, True)
         self.browser = None
@@ -689,24 +700,27 @@ class RepeatedClicks(DesktopCase):
     """Counts how often the click cases fail when nothing but chance changes."""
 
     def repeat(self, name: str, case: str, once, prepare) -> None:
-        failures, inconclusive = [], 0
+        failures, inconclusive, number, rounds = [], 0, 0, 0
         state = prepare()
-        for number in range(1, REPEAT + 1):
+        while rounds < REPEAT:
+            number += 1
             try:
                 once(*state)
+                rounds += 1
                 continue
-            except Inconclusive as error:
+            except Inconclusive as error:  # another program was in the way: does not count, but must stay rare
                 inconclusive += 1
                 print(f"{name} {number}: inconclusive: {error}")
+                self.assertLessEqual(inconclusive, REPEAT // 2, "too many rounds without a result")
             except AssertionError as error:
+                rounds += 1
                 failures.append(number)
                 print(f"{name} {number}: {error}")
                 self.print_evidence(f"{name}-{number}")
             self.doCleanups()  # start again with a new browser and a new helper
             self.setUp()
             state = prepare()
-        print(f"\nREPEAT {name}: {REPEAT} rounds, {len(failures)} failed, {inconclusive} inconclusive {failures}", flush=True)
-        self.assertEqual(inconclusive, 0)
+        print(f"\nREPEAT {name}: {rounds} rounds, {len(failures)} failed, {inconclusive} inconclusive {failures}", flush=True)
         if failures and case in EXPECT_FAIL:
             self.skipTest(f"known failure of this version: {len(failures)} of {REPEAT} rounds")
         self.assertEqual(failures, [])

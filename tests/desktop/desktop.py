@@ -292,7 +292,8 @@ def mouse_move(x: int, y: int) -> None:
 
 def click(x: int, y: int, on: int | None = None, right: bool = False, hold: float = 0.04) -> None:
     """A real click. With `on`, first makes sure that this top-level window is the one under the pointer."""
-    if on is not None:
+    if on is not None and window_at(x, y) != on:
+        prepare_desktop()  # the terminal of the hosted runner can come up at any time
         found = window_at(x, y)
         if found != on:
             raise Inconclusive(f"({x},{y}) belongs to {describe(found)}, not to {describe(on)}")
@@ -767,7 +768,9 @@ def prepare_desktop() -> list[str]:
         else:
             continue
         done.append(describe(hwnd))
-        wait_for(lambda: not on_screen(hwnd), 5, f"out of the way: {describe(hwnd)}")
+        deadline = time.monotonic() + 5
+        while on_screen(hwnd) and time.monotonic() < deadline:  # if it stays, click() says what is in the way
+            time.sleep(0.05)
     return done
 
 
