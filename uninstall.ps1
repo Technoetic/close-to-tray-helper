@@ -1,7 +1,7 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateNotNullOrEmpty()][string] $AppDir = (Join-Path $env:LOCALAPPDATA 'CloseToTrayHelper\app'),
+    [ValidateNotNullOrEmpty()][string] $AppDir = ([IO.Path]::Combine($env:LOCALAPPDATA, 'CloseToTrayHelper\app')),
     [string[]] $SkillsDir,
     [string] $StartupDir = '',
     [switch] $AppOnly,
@@ -11,6 +11,7 @@ param(
     [Parameter(DontShow)][switch] $BundleLibrary
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $manifestName = '.close-to-tray-bundle.json'
 
@@ -29,6 +30,10 @@ function Get-FullPath([string] $Path) {
         $prefix = [IO.Path]::GetDirectoryName($prefix)
     }
     return $full
+}
+
+function Test-DriveOf([string] $Path) {
+    return [IO.Directory]::Exists([IO.Path]::GetPathRoot($Path))
 }
 
 # Check managed directories and files, allowing user-level junctions such
@@ -71,16 +76,53 @@ function Get-Digest([string] $Path, [string] $StopAt = '') {
     }
 }
 
+# .NET file errors often name no file at all, or only the temporary one.
+function Invoke-FileOperation([string] $Action, [string] $Path, [scriptblock] $Operation) {
+    try { & $Operation }
+    catch { throw "Cannot $Action ${Path}: $($_.Exception.GetBaseException().Message)" }
+}
+
+# powershell.exe -File passes 'C:\a,C:\b' as one string. A colon cannot occur
+# inside a folder name, so a comma before a drive path always separates.
+function Get-SkillTargets([string[]] $Dirs) {
+    return @($Dirs | Where-Object { $_ } | ForEach-Object { $_ -split ',\s*(?=[A-Za-z]:[\\/])' } |
+        Where-Object { $_ } | ForEach-Object { Join-Path (Get-FullPath $_) 'aside-repl' } | Sort-Object -Unique)
+}
+
+function Get-PropertyNames($Object) {
+    return @($Object.psobject.Properties | ForEach-Object { $_.Name })
+}
+
+# A killed installer can leave its staging file behind. Call this only while
+# holding the install mutex, so that no other installer still writes one.
+function Remove-StagingFiles([string[]] $Files, [string] $StopAt) {
+    foreach ($dir in @($Files | ForEach-Object { [IO.Path]::GetDirectoryName($_) } | Sort-Object -Unique)) {
+        $null = Get-CheckedAttributes -Path $dir -Directory -StopAt $StopAt
+        if (![IO.Directory]::Exists($dir)) { continue }
+        foreach ($file in [IO.Directory]::GetFiles($dir, '.close-to-tray-*.tmp')) {
+            if ([IO.Path]::GetFileName($file) -cnotmatch '^\.close-to-tray-[0-9a-f]{32}\.tmp\z') { continue }
+            try {
+                if ([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint) { continue }
+                [IO.File]::Delete($file)
+            } catch {
+                Write-Host "Could not remove a leftover temporary file: $file"
+            }
+        }
+    }
+}
+
 # The installer dot-sources this file so the same allowlist, owner and IPC
 # checks are available both in the package and in the installed uninstaller.
 $appFiles = @('close-to-tray.ps1', 'close-to-tray-launch.vbs', 'uninstall.ps1', 'uninstall.cmd', 'LICENSE')
 $skillFiles = @('SKILL.md', 'scripts\run_repl.py', 'examples\readme-title.js')
 
 function Read-BundleState($Text, $Manifest, $Kind, $Owner) {
-    $state = ConvertFrom-Json -InputObject $Text
-    $legacy = $state.format -ceq "close-to-tray-helper/$Kind/1"
-    $fields = if ($legacy) { 2 } else { 4 }
-    if (@($state.psobject.Properties).Count -ne $fields -or
+    $state = $null
+    try { $state = ConvertFrom-Json -InputObject $Text } catch { Write-Verbose "Invalid JSON: $Manifest" }
+    $names = if ($state -is [pscustomobject]) { Get-PropertyNames $state } else { @() }
+    $legacy = 'format' -in $names -and $state.format -ceq "close-to-tray-helper/$Kind/1"
+    $fields = if ($legacy) { 'format', 'files' } else { 'format', 'appDir', 'skillTargets', 'files' }
+    if (@($names).Count -ne $fields.Count -or @($fields | Where-Object { $_ -notin $names }).Count -or
         ($state.format -cne "close-to-tray-helper/$Kind/2" -and !$legacy) -or
         $state.files -isnot [pscustomobject]) {
         throw "Unrecognized install manifest: $Manifest"
@@ -94,14 +136,16 @@ function Read-BundleState($Text, $Manifest, $Kind, $Owner) {
             throw "Invalid skill list: $Manifest"
         }
         foreach ($dir in $state.skillTargets) {
+            # Get-FullPath needs the drive, and a recorded drive can be gone.
             if ($dir -isnot [string] -or $dir -notmatch '^[a-z]:\\(?:.+\\)?aside-repl$' -or
-                $dir -ne (Get-FullPath $dir) -or $dir -eq $Owner) {
+                $dir -ne $(if (Test-DriveOf $dir) { Get-FullPath $dir } else { [IO.Path]::GetFullPath($dir) }) -or
+                $dir -eq $Owner) {
                 throw "Invalid skill directory: $Manifest"
             }
         }
     }
     $allowed = if ($Kind -eq 'app') { $appFiles } else { $skillFiles }
-    if ($allowed[0] -notin $state.files.psobject.Properties.Name) {
+    if ($allowed[0] -notin (Get-PropertyNames $state.files)) {
         throw "Missing primary file in manifest: $Manifest"
     }
     foreach ($prop in $state.files.psobject.Properties) {
@@ -111,6 +155,7 @@ function Read-BundleState($Text, $Manifest, $Kind, $Owner) {
             throw "Invalid file or hashes in manifest: $Manifest"
         }
     }
+    if ($legacy) { $state | Add-Member -NotePropertyName skillTargets -NotePropertyValue @() }
     return $state
 }
 
@@ -171,15 +216,16 @@ function Assert-UninstallPlan($Plan) {
 
 function Invoke-UninstallPlan($Plan) {
     Assert-UninstallPlan $Plan
+    Remove-StagingFiles @($Plan.Manifest; $Plan.Files | ForEach-Object { $_.Path }) $Plan.StopAt
     foreach ($f in $Plan.Files) {
         if ($f.Hash) {
             Assert-FileSnapshot $f.Path $f.Hash $Plan.StopAt
-            Remove-Item -LiteralPath $f.Path -Force
-            Remove-EmptyDirsUpTo ([IO.Path]::GetDirectoryName($f.Path)) $Plan.TargetDir
+            Invoke-FileOperation 'remove' $f.Path { Remove-Item -LiteralPath $f.Path -Force }
         }
+        Remove-EmptyDirsUpTo ([IO.Path]::GetDirectoryName($f.Path)) $Plan.TargetDir
     }
     Assert-FileSnapshot $Plan.Manifest $Plan.ManifestHash $Plan.StopAt
-    Remove-Item -LiteralPath $Plan.Manifest -Force
+    Invoke-FileOperation 'remove' $Plan.Manifest { Remove-Item -LiteralPath $Plan.Manifest -Force }
     Remove-EmptyDirsUpTo $Plan.TargetDir $Plan.StopAt
 }
 
@@ -203,12 +249,16 @@ function Test-BundleFile([string]$Candidate, [string]$Expected) {
             [IO.Path]::GetFullPath($Candidate) -eq $Expected)
 }
 
-function Get-HelperListener($AppPath) {
-    if (-not ('BundleListener' -as [type])) {
+# One look at the listener window. Returns nothing while there is no window or
+# its owner cannot be read yet, and refuses an owner it cannot identify.
+function Get-HelperListener([string] $AppPath) {
+    if (-not ('BundleNative' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
-public static class BundleListener {
+using Microsoft.Win32.SafeHandles;
+public static class BundleNative {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     public static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll")]
@@ -217,34 +267,78 @@ public static class BundleListener {
     public static extern uint RegisterWindowMessage(string name);
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential, Pack=4)]
+    struct FileInfoById {
+        public uint Attributes; public long Created, Accessed, Written;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfoById info);
+    // The same file can be named through a junction or a substituted drive.
+    public static bool IsSameFile(string first, string second) {
+        try {
+            FileShare share = FileShare.ReadWrite | FileShare.Delete;
+            using (var a = new FileStream(first, FileMode.Open, FileAccess.Read, share))
+            using (var b = new FileStream(second, FileMode.Open, FileAccess.Read, share)) {
+                FileInfoById x, y;
+                return GetFileInformationByHandle(a.SafeFileHandle, out x) &&
+                    GetFileInformationByHandle(b.SafeFileHandle, out y) &&
+                    x.Volume == y.Volume && x.IndexHigh == y.IndexHigh && x.IndexLow == y.IndexLow;
+            }
+        } catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
 }
 '@
     }
-    $hwnd = [BundleListener]::FindWindow($null, 'CloseToTrayHelperIpcListener')
+    # PowerShell passes $null to a string parameter as '', which matches no class.
+    $hwnd = [BundleNative]::FindWindow([NullString]::Value, 'CloseToTrayHelperIpcListener')
     if ($hwnd -eq [IntPtr]::Zero) { return }
     [uint32]$ownerId = 0
-    $null = [BundleListener]::GetWindowThreadProcessId($hwnd, [ref]$ownerId)
-    if (!$ownerId) { throw 'Cannot determine the running helper process.' }
+    $null = [BundleNative]::GetWindowThreadProcessId($hwnd, [ref]$ownerId)
+    if (!$ownerId) { return }
     $process = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $ownerId" -ErrorAction Stop
+    if (!$process -or !$process.CommandLine) { return }
     # Both old and new launchers use an absolute -File path. Refuse ambiguous
-    # invocations (e.g. -Command) and inaccessible or foreign listeners.
-    $script = Join-Path $AppPath 'close-to-tray.ps1'
+    # invocations (e.g. -Command) and other programs.
+    $refusal = 'Cannot verify the running helper belongs to this installation. Exit it manually before retrying.'
     if ($process.Name -notin 'powershell.exe','pwsh.exe' -or
-        $process.CommandLine -notmatch '^(?:"[^"]+"|\S+)\s+(?:(?:-NoProfile|-STA|-NoLogo|-NonInteractive|-ExecutionPolicy\s+\w+|-WindowStyle\s+\w+)\s+)*-File\s+(?:"(?<file>[^"]+)"|(?<file>\S+))(?:\s|$)' -or
-        !(Test-BundleFile $Matches.file $script)) {
-        throw 'Cannot verify the running helper belongs to this installation. Exit it manually before retrying.'
+        $process.CommandLine -notmatch '^(?:"[^"]+"|\S+)\s+(?:(?:-NoProfile|-STA|-NoLogo|-NonInteractive|-ExecutionPolicy\s+\w+|-WindowStyle\s+\w+)\s+)*-File\s+(?:"(?<file>[^"]+)"|(?<file>\S+))(?:\s|$)') {
+        throw $refusal
     }
+    # Never resolve a relative path against the installer's own directory.
+    $named = $Matches.file
+    if ($named -notmatch '^(?:[a-z]:[\\/]|\\\\[^\\/?.]).*\.ps1$') { throw $refusal }
+    try { $named = [IO.Path]::GetFullPath($named) } catch { throw $refusal }
+    $script = [IO.Path]::GetFullPath((Join-Path $AppPath 'close-to-tray.ps1'))
     [uint32]$currentId = 0
-    $null = [BundleListener]::GetWindowThreadProcessId($hwnd, [ref]$currentId)
-    if ($currentId -ne $ownerId) { throw 'The running helper changed during verification.' }
-    return $hwnd
+    $null = [BundleNative]::GetWindowThreadProcessId($hwnd, [ref]$currentId)
+    if ($currentId -ne $ownerId) { return }
+    return [pscustomobject]@{
+        Window = $hwnd
+        Script = $named
+        IsOwn = $named -eq $script -or [BundleNative]::IsSameFile($named, $script)
+    }
 }
 
-function Stop-BundleHelper($AppPath, [int] $TimeoutSeconds = 190) {
-    $hwnd = Get-HelperListener $AppPath
-    if (!$hwnd) { throw 'Cannot verify the running helper window. Exit it manually before retrying.' }
-    $message = [BundleListener]::RegisterWindowMessage('CloseToTrayHelper_Command_v1')
-    if (!$message -or ![BundleListener]::PostMessage($hwnd, $message, [IntPtr]1, [IntPtr]::Zero)) {
+# A helper that is just starting or just ending holds the mutex without a
+# listener window. Returns nothing when no helper runs.
+function Get-RunningHelper([string] $AppPath, [double] $WaitSeconds = 5) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (Test-HelperRunning) {
+        $listener = Get-HelperListener $AppPath
+        if ($listener) { return $listener }
+        if ($timer.Elapsed.TotalSeconds -ge $WaitSeconds) {
+            throw 'Cannot verify the running helper window. Exit it manually before retrying.'
+        }
+        Start-Sleep -Milliseconds 100
+    }
+}
+
+function Stop-BundleHelper($Listener, [int] $TimeoutSeconds = 190) {
+    if (!$Listener.IsOwn) { throw "The running helper belongs to another folder: $($Listener.Script)" }
+    $message = [BundleNative]::RegisterWindowMessage('CloseToTrayHelper_Command_v1')
+    if (!$message -or ![BundleNative]::PostMessage($Listener.Window, $message, [IntPtr]1, [IntPtr]::Zero)) {
         throw 'Cannot signal the running helper. Exit it manually before retrying.'
     }
     # Browser recovery may delay a graceful exit. Never force termination.
@@ -284,6 +378,10 @@ function Get-ManagedShortcut($Path, $AppPath) {
 # Library mode for install.ps1. Never run an uninstall when dot-sourced.
 if ($BundleLibrary -or $MyInvocation.InvocationName -eq '.') { return }
 
+# A PowerShell 7 parent can leave module paths that this edition cannot load.
+# Use only the built-in modules here and give the caller its value back.
+$callerModulePath = $env:PSModulePath
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 $mutex = $null
 $locked = $false
 try {
@@ -301,6 +399,13 @@ try {
     $app = Get-FullPath $AppDir
     $appPlan = New-UninstallPlan 'app' $app
     if (!$appPlan) {
+        # LICENSE and uninstall.* are common names, so they prove nothing
+        # unless this very script is the installed copy.
+        if ($app -eq (Get-FullPath $PSScriptRoot) -or
+            @($appFiles[0, 1] | Where-Object { Test-Path -LiteralPath (Join-Path $app $_) -PathType Leaf }).Count) {
+            throw ("The install manifest is missing, so nothing was removed from $app. " +
+                   "Run install.cmd -Repair -AppDir `"$app`" from an extracted release, then uninstall again.")
+        }
         Write-Host 'No managed Close to Tray Helper installation found.'
         return
     }
@@ -322,9 +427,7 @@ try {
         }
         $targets = $appPlan.State.skillTargets
         if ($SkillsDir) {
-            $targets = @($SkillsDir | Where-Object { $_ } | ForEach-Object {
-                Join-Path (Get-FullPath $_) 'aside-repl'
-            } | Sort-Object -Unique)
+            $targets = Get-SkillTargets $SkillsDir
         }
         foreach ($target in $targets) {
             if (!$legacyApp -and $target -notin $appPlan.State.skillTargets) {
@@ -336,6 +439,8 @@ try {
                     throw "Skill ownership unknown. Use -AppOnly to leave it in place: $target"
                 }
                 $plans += $sp
+            } elseif (!(Test-DriveOf $target)) {
+                Write-Host "Left a recorded skill folder on a missing drive alone: $target"
             }
         }
     }
@@ -357,13 +462,19 @@ try {
         Set-Location -LiteralPath $safeDir
     }
 
-    if (Test-HelperRunning) { Stop-BundleHelper $app }
+    $helper = Get-RunningHelper $app
+    if ($helper -and $helper.IsOwn) {
+        Stop-BundleHelper $helper
+        $helper = $null
+    } elseif ($helper) {
+        Write-Host "Left the helper that runs from another folder alone: $($helper.Script)"
+    }
     # A recovery operation may have left this preflight waiting for minutes.
     # Even -Force authorizes only the bytes reviewed before that wait.
     foreach ($plan in $plans) { Assert-UninstallPlan $plan }
     if ($shortcutHash) {
         Assert-FileSnapshot $shortcut $shortcutHash $startupTarget
-        Remove-Item -LiteralPath $shortcut -Force
+        Invoke-FileOperation 'remove' $shortcut { Remove-Item -LiteralPath $shortcut -Force }
         Write-Host "Removed Startup shortcut: $shortcut"
     }
 
@@ -375,9 +486,15 @@ try {
     if ($appPlan -and $isDefaultAppRoot) {
         $prefsFile = Join-Path $parentRoot 'prefs.json'
         if (-not $KeepPrefs.IsPresent -and (Test-Path -LiteralPath $prefsFile -PathType Leaf)) {
-            Remove-Item -LiteralPath $prefsFile -Force
-            Write-Host "Removed preferences: $prefsFile"
+            if ($helper) {
+                # Every copy of the helper reads the same preferences.
+                Write-Host "Kept preferences for the running helper: $prefsFile"
+            } else {
+                Invoke-FileOperation 'remove' $prefsFile { Remove-Item -LiteralPath $prefsFile -Force }
+                Write-Host "Removed preferences: $prefsFile"
+            }
         }
+        if (!$helper) { Remove-StagingFiles $prefsFile $parentRoot }
         if (Test-Path -LiteralPath $parentRoot -PathType Container) {
             $rem = @(Get-ChildItem -LiteralPath $parentRoot -Force)
             if ($rem.Count -eq 0) {
@@ -393,5 +510,6 @@ try {
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }
     if ($mutex) { $mutex.Dispose() }
+    $env:PSModulePath = $callerModulePath
 }
 exit 0

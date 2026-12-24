@@ -1,1 +1,5 @@
 * text=auto
+# cmd.exe can miss a label in a batch file with LF line ends, also in GitHub's source ZIP.
+*.cmd text eol=crlf
+*.vbs text eol=crlf
+*.ps1 text eol=crlf
