@@ -769,10 +769,11 @@ class Helper:
         return wait_for(lambda: find_tray_icon(self.pid), timeout, "the helper has a tray icon", 0.1)
 
     def tray_click(self) -> None:
-        """A left click. Never sooner than 600 ms after the last one: the helper takes a double click as one click."""
+        """A left click. Never sooner than 600 ms after the last one came: the helper takes a double click as one click."""
+        icon = self.icon()  # Explorer now and then takes 0.4 s for the answer, so ask before the pause, not after it
         time.sleep(max(0.0, self._last_tray_click + 0.6 - time.monotonic()))
+        self._tray.click(self.pid, icon)
         self._last_tray_click = time.monotonic()
-        self._tray.click(self.pid, self.icon())
 
     def menu_item(self, uia: UiAutomation, *names: str) -> dict:
         """Opens the tray menu with a right click and returns the item with one of these names."""

@@ -163,7 +163,7 @@ class DesktopCase(unittest.TestCase):
         when, window = desktop.last_click
         if self.browser is None or window in (None, self.tray.hwnd) or self.passed.last < when:
             return False
-        lost = not any(ms > when * 1000 - 50 for ms, *_ in self.browser.events("press"))
+        lost = not any(ms > when * 1000 - 50 and hwnd == str(window) for ms, _, _, hwnd in self.browser.events("press"))
         if lost:
             print("the helper let the click through, but the browser did not get it")
         return lost
