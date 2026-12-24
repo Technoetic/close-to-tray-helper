@@ -143,7 +143,7 @@ class TestDocuments(unittest.TestCase):
             ("README.md", f"the browser holds {threshold} GB or more of that memory"),
             ("README.ko.md", f"브라우저가 붙잡은 메모리가 {threshold}GB 이상입니다"),
             ("README.md", f"when the browser holds {2 * threshold} GB or more"),
-            ("README.ko.md", f"브라우저가 {2 * threshold}GB 넘게 붙잡으면"),
+            ("README.ko.md", f"브라우저가 {2 * threshold}GB 이상 붙잡으면"),
             ("docs/HOW-IT-WORKS.md", f"twice the limit ({2 * threshold} GB with the defaults)"),
             ("docs/VISUAL-GUIDE.md", f"기준의 두 배(기본값으로 {2 * threshold}GB)"),
         ):

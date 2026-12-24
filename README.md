@@ -14,6 +14,8 @@
 - **Nothing leaves your PC.** No network access, no keyboard hook, no record of clicks, nothing added to the browser. The helper is one PowerShell script that you can read.
 - **English and Korean**, following the language of Windows.
 
+**Do you need it?** Yes, if you use the `aside` command line tool, or let an AI agent use it, and tend to close the browser window: in our tests with Aside 1.0 the browser ended with its last window, and with it everything `aside` was doing. No, if you only minimize the window, or if `aside` still answers after you have closed the last one.
+
 This is an unofficial project. It is not made, supported or endorsed by the makers of Aside.
 
 ## Install
@@ -45,7 +47,13 @@ From v0.3.0 to v0.4.1 automatic restart was on by default. If you update from on
 
 ### Uninstall
 
-Press `Win+R`, paste **`%LOCALAPPDATA%\CloseToTrayHelper\app\uninstall.cmd`** and press Enter; options go behind it. It ends the helper, gives hidden windows back, and removes the program, its sign-in shortcut, its settings and the skills it installed. If you edited one of these files, it names the file and stops before it removes anything; `-Force` removes it too. The browser is not touched.
+Press `Win+R`, paste **`%LOCALAPPDATA%\CloseToTrayHelper\app\uninstall.cmd`** and press Enter. It ends the helper, gives hidden windows back, and removes the program, its sign-in shortcut, its settings and the skills it installed. If you edited one of these files, it names the file and stops before it removes anything; `-Force` removes it too. The browser is not touched.
+
+With an option, use this line instead. It leaves the window open, so that you can read the answer:
+
+```text
+cmd /k "%LOCALAPPDATA%\CloseToTrayHelper\app\uninstall.cmd" -KeepPrefs
+```
 
 <details>
 <summary><strong>Options of install.cmd and uninstall.cmd</strong></summary>
@@ -99,6 +107,8 @@ A hidden browser draws less often. Open the window when you want to watch an ani
 
 Right-click the icon.
 
+<img src="docs/visuals/menu-en.png" width="365" alt="The tray menu in English, on Windows 11">
+
 | Item | |
 |---|---|
 | **Open browser window** | Bring the window back. |
@@ -115,7 +125,7 @@ Right-click the icon.
 | **Start the browser with the helper** | Both start together. |
 | **Exit tray helper 0.5.0 (restore windows)** | Ends the helper and shows its version. |
 
-Both ways of hiding give every window back to the taskbar when the helper exits, when you sign out, and when a new helper starts after the old one was killed.
+Both ways of hiding give every window back to the taskbar when the helper exits and when you sign out. If the helper was killed, start it again and click its icon: the window comes back.
 
 ## Memory restart
 
@@ -147,12 +157,12 @@ If a page asks whether you really want to leave, the helper shows the window and
 | "Memory held by the browser: cannot be measured" | Windows gives this number since Windows 10 22H2 and Windows 11 22H2 with the September 2023 update. On older versions, restart by hours instead: set `restartAfterHours`, and tick automatic restart in the menu. |
 | The mouse hesitates when you click | Untick **Close button (×) hides to tray**. If that helps, please open an issue. |
 | Antivirus software or your company's security tool warns | A hidden PowerShell window, a mouse hook and a Startup shortcut look suspicious to such tools, and the script is not signed. Read [SECURITY.md](SECURITY.md) and ask your administrator before you allow it. |
-| A second start with options changes nothing | One helper runs at a time. The second start names the options it could not apply and ends with exit code 3. Use the menu, or `-Stop` first. |
+| A second start with options changes nothing | One helper runs at a time. A message says that the options were not used; on a command line you also see which ones, and exit code 3. Use the menu, or `-Stop` first. |
 | `install.cmd` reports a missing or damaged list of files | Run `install.cmd -Repair`. If the message names a skill folder, `install.cmd -AppOnly` updates the helper without it. |
 
 ## Settings and commands
 
-Settings are in `%LOCALAPPDATA%\CloseToTrayHelper\prefs.json`, which the helper writes on its first start. The menu changes most of them. Exit the helper before you edit the file, because it writes the file again when you use the menu. A value it cannot use falls back to the default; the others stay in force.
+Settings are in `%LOCALAPPDATA%\CloseToTrayHelper\prefs.json`, which the helper writes on its first start. The menu changes most of them. Exit the helper before you edit the file, because it writes the file again when you use the menu. A value it cannot use falls back to the default; the others stay in force. If the file as a whole cannot be read, a message says so, the defaults apply, and the file stays as it is. Only when you choose something in the menu does the helper write a new one; it keeps the old one as `prefs.json.bad`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -236,7 +246,7 @@ python -m unittest discover -s tests -v
 python tests/broken_copies.py
 ```
 
-The first line runs the real controller against real windows on a separate, invisible desktop, so it does not disturb a helper or browser you are using. The second breaks a copy of the helper, its installer and the skill's runner in more than 90 ways and checks that the tests notice each one. GitHub Actions runs the first on Windows Server 2022, Windows Server 2025 and Windows 11, and the second on Windows Server 2025. It also drives the helper with real mouse clicks on a real desktop, with a stand-in for the browser.
+The first line runs the real controller against real windows on a separate, invisible desktop, so it does not disturb a helper or browser you are using. The second breaks a copy of the helper, its installer and the skill's runner in more than 140 ways and checks that the tests notice each one. GitHub Actions runs the first on Windows Server 2022, Windows Server 2025 and Windows 11 (ARM64), and the second on Windows Server 2025. It also drives the helper with real mouse clicks on a real desktop, with a stand-in for the browser.
 
 Aside itself was tried on Windows 11 only. Nobody has reported a test on a Windows 10 PC yet; Windows Server 2022, which has the same taskbar, passes. [What was tested and how](docs/HOW-IT-WORKS.md#what-was-tested)
 
@@ -248,8 +258,8 @@ Would you like to change something? [CONTRIBUTING.md](CONTRIBUTING.md) says how,
   - **Automatic restart is off for new installations.** Existing ones keep their setting. The menu now shows what a restart waits for and how the last one went.
   - English menu and messages next to Korean. A first message says where the icon is.
   - × hides the window even when the browser is busy, right after it was moved or restored, and right after another window closed. Windows can drop the mouse hook without notice; the helper now sees that and sets it again.
-  - A window hidden with **Hiding: completely** comes back after the helper was killed, and a maximized one comes back maximized. A browser that hangs no longer blocks the menu.
-  - A restarted browser keeps its profile and other switches. Failures are reported instead of ignored.
+  - If the helper was killed, a new one finds the windows hidden with **Hiding: completely** again, and a maximized window comes back maximized. A browser that hangs no longer blocks the menu.
+  - A restarted browser keeps its profile and other switches. Failures are reported instead of ignored, and errors of the installer say what to do.
   - An idle helper uses about a thirteenth of the processor time it used before.
   - Options that do not exist are refused. `install.cmd -Restart` and `uninstall.cmd` find the running helper. (**In v0.4.1 they do not:** exit the helper from its menu before you run the old uninstaller.) New: `-Repair`.
   - The skill's runner never starts an `aside` from the current folder, refuses scripts that a `.cmd` file would change, and ends its child processes when it is killed.

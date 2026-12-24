@@ -1013,6 +1013,26 @@ class TestBundleInstall(unittest.TestCase):
         self.uninstall("-StartupDir", self.startup, "-SkillsDir", f"{dirs[0]},{dirs[1]}")
         self.assertEqual([t.exists() for t in targets], [False, False, True])
 
+    def test_uninstall_line_with_an_option_from_the_readme(self):
+        """After /k, cmd.exe keeps or drops the quotation marks, depending on whether the path has a space."""
+        line = re.search(r'^cmd /k "%LOCALAPPDATA%.*$', (REPO / "README.md").read_text(encoding="utf-8"), re.M).group(0)
+        self.assertIn(f"\n{line}\n", (REPO / "README.ko.md").read_text(encoding="utf-8"))
+        startup = self.root / "startup"
+        startup.mkdir()
+        for name in ("with a space", "without"):
+            with self.subTest(name):
+                local = self.root / name
+                self.env["LOCALAPPDATA"] = str(local)
+                app, prefs = local / "CloseToTrayHelper/app", local / "CloseToTrayHelper/prefs.json"
+                self.install("-AppOnly")
+                prefs.write_bytes(b"{}")
+                # The Run window of Windows puts the folder in place of the variable. "exit" closes the window at the end.
+                done = subprocess.run(line.replace("%LOCALAPPDATA%", str(local)) + f" -StartupDir {startup}", input="exit\n",
+                                      env=self.env, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                      errors="replace", timeout=100, creationflags=CREATE_NO_WINDOW)
+                self.assertFalse(app.exists(), done.stdout)
+                self.assertEqual(prefs.read_bytes(), b"{}")
+
     def test_powershell_array_of_skill_folders(self):
         result = self.powershell("& $env:TEST_SCRIPT -SkillsDir $env:TEST_A, $env:TEST_B; exit $LASTEXITCODE",
                                  TEST_SCRIPT=str(self.package / "install.ps1"),

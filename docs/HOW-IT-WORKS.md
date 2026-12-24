@@ -26,7 +26,7 @@ flowchart TD
     class H tray
 ```
 
-- **Near the corner** means at most 160 pixels from the right edge and 140 from the top. Clicks anywhere else are passed on after that one comparison.
+- **Near the corner** means at most 160 pixels from the right edge and 140 from the top at 100 % display scaling, and more in proportion on a screen with larger scaling. Clicks anywhere else are passed on after that one comparison.
 - **The only window** is counted at the click, not from an older list. So × still hides the last window when another one closed a moment before.
 - **The button is read ahead of time.** Whenever the browser has one open window, the helper asks UI Automation, on another thread, where the window's own close button is (the × of a tab lies further left and does not count). It remembers the place relative to the corner, so moving or resizing the window does not matter, and reads it again every 60 seconds.
 - **Asking costs at most 40 ms.** A busy browser cannot hold the mouse longer than that.
@@ -45,7 +45,7 @@ Windows removes a mouse hook without telling its owner when the owner answers to
 | What happens | The window is minimized and its taskbar button removed. | The window is hidden with `SW_HIDE`. |
 | `Alt+Tab` | Still lists it. | Does not list it. |
 | After Explorer restarts | The button is removed again at once. | Nothing to do. |
-| After the helper was killed | The window is minimized. A new helper finds it. | A new helper finds it by a mark on the window. Until then it is invisible. |
+| After the helper was killed | The window stays minimized. `Alt+Tab` reaches it, or start the helper again and click its icon. | The window stays invisible. Start the helper again: it finds the window by a mark, and a click on the icon brings it back. |
 
 The helper looks at the browser's windows every 350 ms. It only *posts* its requests to the browser. A browser that hangs therefore cannot block the tray menu, `-Stop` or your mouse; the window hides or returns when the browser is alive again. A second click on the tray icon within 400 ms is ignored, so that a double click does not undo itself, and a window that you brought back is left alone for the next 1.5 seconds.
 
@@ -95,7 +95,7 @@ While the browser is closed and not open again, **Exit** is grey, and `-Stop` ta
 
 ## Finding and starting the browser
 
-A process is the browser if its file is `…\Application\Aside.exe` or carries the product name *Aside*, and the command line tool if the product name is *Aside CLI*. A window belongs to the browser if it is a top-level window of the class `Chrome_WidgetWin_1` (or `WinUIDesktopWin32WindowClass`) with a minimize button and no owner.
+A process is the browser if its file is `…\Application\Aside.exe` or carries the product name *Aside*, and the command line tool if the product name is *Aside CLI*. When an update renames the program file of a running browser, the helper still knows the process, and a memory restart starts the new file at the old place. A window belongs to the browser if it is a top-level window of the class `Chrome_WidgetWin_1` (or `WinUIDesktopWin32WindowClass`) with a minimize button and no owner.
 
 The program file is looked for in this order: `-AsideExe`, the environment variable `ASIDE_EXE`, `asideExe` in the settings, then `Aside\Application\Aside.exe` in `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%LOCALAPPDATA%`. The first two are taken as they are; if the file is not there, the search ends. If the search finds nothing, the helper takes the program file of a browser that it sees running and remembers it in `asideExe`.
 
@@ -114,13 +114,15 @@ Measured on Windows 11 with about 400 windows and 400 processes, helper idle for
 
 That is one PC and one run each; yours will differ. The helper looks at a new process once, remembers what it is, and looks again after 60 seconds.
 
+It uses about 45 MB of memory (private working set, the *Memory* column of Task Manager). An idle Windows PowerShell without the helper uses 34 MB of that.
+
 ## What was tested
 
 | What | Where | How |
 |---|---|---|
 | The controller: ×, icon, menu, hiding, restart, refusals, messages, settings | Your PC or GitHub | [`tests/controller`](../tests/controller/Cases.cs) runs the real controller with real windows on a separate, invisible desktop. For the restart, the test sets what the helper would measure: idle time, sound, full screen. Reading these from Windows has tests of its own. |
-| Real mouse, taskbar, tray icon, Explorer restart, full-screen programs, automatic restart, upgrade and removal | GitHub's Windows machines | [`tests/desktop`](../tests/desktop/) drives a real desktop. The browser is a stand-in with the same kind of window. |
-| Whether these tests notice mistakes | Your PC or GitHub | [`tests/broken_copies.py`](../tests/broken_copies.py) breaks one thing at a time. A copy that no test notices fails the check. |
+| Real mouse, taskbar, tray icon, Explorer restart, full-screen programs, a clock that is set back, automatic restart, upgrade and removal | GitHub's Windows machines: Server 2022, Server 2025, Windows 11 on ARM64 | [`tests/desktop`](../tests/desktop/) drives a real desktop. The browser is a stand-in with the same kind of window. |
+| Whether these tests notice mistakes | Your PC or GitHub; some only on GitHub's desktop | [`tests/broken_copies.py`](../tests/broken_copies.py) breaks one thing at a time. A copy that no test notices fails the check. |
 | Installer, uninstaller, skill runner, release ZIP | Your PC or GitHub | [`tests/`](../tests/), with temporary folders. |
 
 **With the real Aside browser** this version was only checked by reading: on Windows 11 it found the close button of an open Aside `2.0.2651.161` window in 8 of 8 tries, and Windows confirmed the spot. Nothing was clicked. The memory restart was tried by hand with v0.3.0 and Aside `1.0.1116.2` on Windows 11: a new browser started about a second after the request, the same 7 tabs came back, and shared memory went from 0.48 GB to 0.12 GB.
