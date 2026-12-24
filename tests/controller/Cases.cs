@@ -543,7 +543,7 @@ namespace CloseToTrayHelper.Tests
             using (var self = Process.GetCurrentProcess()) World.AddBrowser(self.Id);
             Thread unused;
             int at = 40 + 330 * _windows.Count;
-            var window = new Target(BrowserWindow.Open("Page " + (_windows.Count + 1) + " - Test browser", at, 60 + at / 4, 320, 240, false, out unused));
+            var window = new Target(BrowserWindow.Open("Page " + (_windows.Count + 1) + " - Test browser", at, 60 + at / 4, 320, 240, false, false, out unused));
             _windows.Add(window);
             return window;
         }
@@ -1031,10 +1031,13 @@ namespace CloseToTrayHelper.Tests
             {
                 s.Settings.AsideExe = Scene.PowerShell;
                 s.Start();
+                Check.Same("Memory held by the browser: not running", s.Helper.Item("_miMemInfo", i => i.Text), "the menu without a browser");
                 s.Helper.Menu("_miStart");
                 Check.Until(() => World.StartCount == 1, "started");
                 Check.That(World.Started(0).WindowStyle == ProcessWindowStyle.Minimized, "started minimized");
                 Check.SamePath(Scene.PowerShell, World.Started(0).FileName, "program");
+                // In the helper's own folder it would keep that folder from being removed.
+                Check.SamePath(Path.GetDirectoryName(Scene.PowerShell), World.Started(0).WorkingDirectory, "working folder");
                 Check.That(!s.Helper.Item("_miStart", i => i.Enabled), "the menu does not offer a second start");
             }
             using (var s = new Scene())
@@ -1058,6 +1061,7 @@ namespace CloseToTrayHelper.Tests
                 s.Helper.Menu("_miStart");
                 Check.Until(() => World.StartCount == 1, "started");
                 Check.That(World.Started(0).Arguments.Contains("-File \"" + s.Settings.AsideUpScript + "\""), "the script is run");
+                Check.SamePath(s.Folder, World.Started(0).WorkingDirectory, "working folder");
             }
         }
 
@@ -1085,7 +1089,28 @@ namespace CloseToTrayHelper.Tests
                 Thread.Sleep(500);
                 Check.That(World.MessageCount == 0, "nothing is wrong yet");
                 s.Helper.Set("_launchedTicks", DateTime.UtcNow.AddSeconds(-31).Ticks);
-                Check.Until(() => World.Told("could not be started"), "after 30 s without a window the user is told");
+                Check.Until(() => World.Told("no window has appeared"), "after 30 s without a window the user is told");
+            }
+        }
+
+        // The first start after sign-in can take longer than 30 s.
+        public static void Slow_start_is_waited_for_while_the_browser_runs()
+        {
+            using (var s = new Scene())
+            {
+                Outside.RelaunchSettleMs = 90000;
+                s.Settings.AsideExe = Scene.PowerShell;
+                s.Start();
+                var again = s.BrowserStartsAgain("-DelayMs 60000");   // runs, but has no window during this case
+                s.Helper.ClickIcon();
+                again();
+                Check.Until(() => !(bool)s.Helper.Get("_launchingAside"), "the start is over");
+                s.Helper.Set("_launchedTicks", DateTime.UtcNow.AddSeconds(-31).Ticks);
+                Check.Stays(() => World.MessageCount == 0, "no false alarm while the browser is still starting", 1500);
+                s.Helper.ClickIcon();
+                Check.Stays(() => World.StartCount == 1, "a second click does not start it a second time", 700);
+                s.Helper.Set("_launchedTicks", DateTime.UtcNow.AddSeconds(-91).Ticks);
+                Check.Until(() => World.Told("no window has appeared"), "after 90 s without a window the user is told");
             }
         }
 
@@ -1110,7 +1135,8 @@ namespace CloseToTrayHelper.Tests
         {
             using (var s = new Scene())
             {
-                var browser = s.StartBrowser("", "\"--user-data-dir=C:\\my profile\" --new-window https://example.com/");
+                // Windows opens links and files with --single-argument: what follows is a name that somebody else chose.
+                var browser = s.StartBrowser("", "\"--user-data-dir=C:\\my profile\" --new-window --single-argument Invoice --gpu-launcher=x.exe");
                 var w = s.WindowOf(browser);
                 s.Start();
                 s.Helper.Command(TrayIpcCommand.Hide);
@@ -1120,7 +1146,10 @@ namespace CloseToTrayHelper.Tests
                 Check.Until(() => browser.HasExited, "the browser ends by itself", 10000);
                 var second = s.WindowOf(again());
                 Check.SamePath(Scene.PowerShell, World.Started(0).FileName, "program");
-                Check.Same("--restore-last-session \"--user-data-dir=C:\\my profile\"", World.Started(0).Arguments, "options");
+                // PowerShell plays the browser here, so its own options with one "-" are carried along, too.
+                Check.Same("--restore-last-session --NoProfile --NonInteractive --ExecutionPolicy --File \"--user-data-dir=C:\\my profile\"",
+                    World.Started(0).Arguments, "options");
+                Check.SamePath(Path.GetDirectoryName(Scene.PowerShell), World.Started(0).WorkingDirectory, "working folder");
                 Check.That(World.Started(0).WindowStyle == ProcessWindowStyle.Minimized, "started minimized");
                 Check.Until(() => second.ButtonHidden, "the new window goes to the tray");
                 Check.Until(() => World.Told("was restarted"), "the user is told");
@@ -1164,6 +1193,26 @@ namespace CloseToTrayHelper.Tests
                 var second = s.WindowOf(again());
                 Check.Stays(() => second.Open, "the window the user asked for is on screen", 2000);
                 Check.That(World.StartCount == 1, "started once");
+            }
+        }
+
+        public static void Icon_clicked_during_a_restart_opens_a_window_that_comes_up_minimized()
+        {
+            using (var s = new Scene())
+            {
+                var browser = s.StartBrowser("", "");
+                var w = s.WindowOf(browser);
+                s.Start();
+                s.Helper.Command(TrayIpcCommand.Hide);
+                Check.Until(() => w.ButtonHidden, "hidden");
+                var again = s.BrowserStartsAgain("-DelayMs 800 -Minimized");
+                s.Helper.Menu("_miRestartNow");
+                Check.Until(() => World.StartCount == 1, "started again", 12000);
+                Check.That(World.Started(0).WindowStyle == ProcessWindowStyle.Minimized, "the start asked for a minimized window");
+                s.Helper.ClickIcon();
+                var second = s.WindowOf(again());
+                Check.Until(() => second.Open, "the window the user asked for is on screen");
+                Check.Stays(() => second.Open && World.StartCount == 1, "it stays there, started once", 1500);
             }
         }
 
@@ -1364,7 +1413,7 @@ namespace CloseToTrayHelper.Tests
                     s.Helper.Set("_restartAfterHours", 0.0001);
                 }
                 Check.Same("window-open", s.Helper.Decide(), "with an open window");
-                Check.That(s.Helper.Item("_miRestartInfo", i => i.Text).Contains("hide the window"), "the menu says what is missing");
+                Check.That(s.Helper.Item("_miRestartInfo", i => i.Text).Contains("once the window is in the tray"), "the menu says what is missing");
                 Check.That(s.Helper.Item("_miMemInfo", i => i.Text).Contains(measured ? "0.1 GB" : "cannot be measured"), "the menu shows the memory");
                 s.Helper.Command(TrayIpcCommand.Hide);
                 Check.Until(() => w.ButtonHidden, "hidden");
@@ -1499,8 +1548,15 @@ namespace CloseToTrayHelper.Tests
             {
                 s.Settings.WelcomeShown = false;
                 s.Start();
-                Check.That(World.Told("next to the clock"), "the first start tells where the icon is");
+                Check.That(World.Told("next to the clock") && World.Told("now hides it here"), "the first start tells where the icon is");
                 Check.That(s.Prefs.Contains("\"welcomeShown\":true"), "that is remembered");
+            }
+            using (var s = new Scene())
+            {
+                s.Settings.WelcomeShown = false;
+                s.Settings.CloseToTray = false;
+                s.Start();
+                Check.That(World.Told("next to the clock") && World.Told("that you minimize now hides here"), "nothing is promised about the X while it is off");
             }
             using (var s = new Scene())
             {

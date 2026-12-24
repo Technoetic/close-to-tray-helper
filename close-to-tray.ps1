@@ -54,6 +54,7 @@
       WH_MOUSE_LL + HTCLOSE + UIA + multi-window + disable behavior on isolated
       WinForms test windows, and exits without holding the runtime mutex.
 #>
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [ValidateSet('', 'DeleteTab', 'HideWindow')]
     [string]$Mode = '',
@@ -221,13 +222,13 @@ function Read-TrayPrefs([string]$Path) {
         try {
             $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
             $obj = $raw | ConvertFrom-Json
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'mode') -and ($obj.mode -eq 'DeleteTab' -or $obj.mode -eq 'HideWindow')) {
+            if ($obj -and ($obj.PSObject.Properties.Name -contains 'mode') -and ($obj.mode -is [string]) -and ($obj.mode -in 'DeleteTab', 'HideWindow')) {
                 $prefs.mode = [string]$obj.mode
             }
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'autoStartAside') -and $null -ne $obj.autoStartAside) {
+            if ($obj -and ($obj.PSObject.Properties.Name -contains 'autoStartAside') -and $obj.autoStartAside -is [bool]) {
                 $prefs.autoStartAside = [bool]$obj.autoStartAside
             }
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'closeToTray') -and $null -ne $obj.closeToTray) {
+            if ($obj -and ($obj.PSObject.Properties.Name -contains 'closeToTray') -and $obj.closeToTray -is [bool]) {
                 $prefs.closeToTray = [bool]$obj.closeToTray
             }
             if ($obj -and ($obj.PSObject.Properties.Name -contains 'autoRestart') -and $obj.autoRestart -is [bool]) {
@@ -1318,7 +1319,7 @@ namespace CloseToTrayHelper
             return onSpot;
         }
 
-        private static int? AskHitTest(IntPtr window, POINT pt)
+        private static int? AskHitTest(IntPtr window, POINT pt, int limitMs)
         {
             IntPtr hit;
             IntPtr ok = NativeMethods.SendMessageTimeout(
@@ -1327,7 +1328,7 @@ namespace CloseToTrayHelper
                 IntPtr.Zero,
                 NativeMethods.MakeScreenLParam(pt.X, pt.Y),
                 NativeMethods.SMTO_ABORTIFHUNG | NativeMethods.SMTO_BLOCK,
-                HIT_TEST_MS,
+                (uint)limitMs,
                 out hit);
             return ok == IntPtr.Zero ? (int?)null : unchecked((int)hit.ToInt64());
         }
@@ -1346,11 +1347,13 @@ namespace CloseToTrayHelper
             }
             if (onSpot && fresh) return true;   // no question to the browser needed
 
-            int? answer = AskHitTest(topWnd, pt);
-            // A child window can draw the button itself. It runs on the same thread, so do not wait a second time.
-            if (answer.HasValue && answer.Value != NativeMethods.HTCLOSE && hitWnd != topWnd)
+            var asked = Stopwatch.StartNew();
+            int? answer = AskHitTest(topWnd, pt, HIT_TEST_MS);
+            // A child window can draw the button itself. Both questions together take no longer than HIT_TEST_MS.
+            int left = HIT_TEST_MS - (int)asked.ElapsedMilliseconds;
+            if (answer.HasValue && answer.Value != NativeMethods.HTCLOSE && hitWnd != topWnd && left > 0)
             {
-                answer = AskHitTest(hitWnd, pt);
+                answer = AskHitTest(hitWnd, pt, left);
             }
             return IsCloseClick(onSpot, fresh, answer);
         }
@@ -1463,22 +1466,34 @@ namespace CloseToTrayHelper
         private const string Restore = "--restore-last-session";
         private static readonly string[] OneTime =
         {
-            Restore, "--no-startup-window", "--single-argument", "--new-window", "--new-tab", "--app", "--app-id",
-            "--make-default-browser", "--uninstall", "--type"
+            "restore-last-session", "restart", "no-startup-window", "new-window", "new-tab", "incognito", "guest", "app", "app-id",
+            "app-launch-source", "app-launch-url-for-shortcuts-menu-item", "notification-launch-id", "notification-inline-reply",
+            "win-jumplist-action", "from-installer", "make-default-browser", "uninstall", "remote-debugging-pipe", "type"
         };
 
+        // Reads the arguments the way Chromium does: "--", "-" and "/" begin a switch, and nothing is a switch after
+        // "--" or --single-argument. Windows opens links and files with --single-argument, so what follows is a name
+        // that somebody else chose. It must never become a switch here.
         public static string Build(string[] arguments)
         {
             var text = new StringBuilder(Restore);
             foreach (string argument in arguments ?? new string[0])
             {
-                if (argument == null || argument.Length < 3 || !argument.StartsWith("--", StringComparison.Ordinal)) continue;
-                int equals = argument.IndexOf('=');
-                string name = equals < 0 ? argument : argument.Substring(0, equals);
-                if (Array.IndexOf(OneTime, name) >= 0) continue;
-                text.Append(' ').Append(Quote(argument));
+                if (argument == "--") break;
+                string option = WithoutPrefix(argument);
+                int equals = option.IndexOf('=');
+                string name = (equals < 0 ? option : option.Substring(0, equals)).ToLowerInvariant();
+                if (name == "single-argument") break;
+                if (name.Length > 0 && Array.IndexOf(OneTime, name) < 0) text.Append(' ').Append(Quote("--" + option));
             }
             return text.ToString();
+        }
+
+        private static string WithoutPrefix(string argument)
+        {
+            foreach (string prefix in new[] { "--", "-", "/" })
+                if (argument != null && argument.StartsWith(prefix, StringComparison.Ordinal)) return argument.Substring(prefix.Length);
+            return "";
         }
 
         // The quoting that CommandLineToArgvW and the C runtime undo.
@@ -1868,8 +1883,11 @@ namespace CloseToTrayHelper
             options("relaunch-unreadable", null, "");
             options("relaunch-keeps-profile", new[] { "--user-data-dir=D:\\p", "--profile-directory=Work" }, " --user-data-dir=D:\\p --profile-directory=Work");
             options("relaunch-quotes-spaces", new[] { "--user-data-dir=D:\\my data\\" }, " \"--user-data-dir=D:\\my data\\\\\"");
-            options("relaunch-drops-pages", new[] { "--single-argument", "https://example.com/", "file.html" }, "");
-            options("relaunch-drops-one-time", new[] { "--restore-last-session", "--no-startup-window", "--app=https://example.com/", "-x", "--" }, "");
+            options("relaunch-drops-pages", new[] { "https://example.com/", "file.html", "--single-argument", "https://example.com/" }, "");
+            options("relaunch-file-name-is-no-switch", new[] { "--user-data-dir=D:\\p", "--single-argument", "C:\\x\\Invoice", "--gpu-launcher=x.exe", ".pdf" }, " --user-data-dir=D:\\p");
+            options("relaunch-nothing-after-the-end-mark", new[] { "--lang=en", "--", "--no-sandbox" }, " --lang=en");
+            options("relaunch-drops-one-time", new[] { "--restore-last-session", "--restart", "--no-startup-window", "--app=https://example.com/", "--Incognito", "-", "/" }, "");
+            options("relaunch-other-prefixes", new[] { "-user-data-dir=D:\\p", "/lang=en", "/new-window" }, " --user-data-dir=D:\\p --lang=en");
             verify("quote-inner-quote", RelaunchOptions.Quote("a \\\"b") == "\"a \\\\\\\"b\"");
 
             verify("json-text", AsideTrayContext.JsonText("C:\\a\"\uac00") == "\"C:\\\\a\\\"\\uac00\"");
@@ -2131,29 +2149,30 @@ namespace CloseToTrayHelper
         {
             var inv = System.Globalization.CultureInfo.InvariantCulture;
             if (decision == "restarting") return UiText.Pick("\ube0c\ub77c\uc6b0\uc800\ub97c \ub2e4\uc2dc \uc2dc\uc791\ud558\ub294 \uc911", "Restarting the browser now");
-            if (!automatic) return UiText.Pick("\uc790\ub3d9 \ub2e4\uc2dc \uc2dc\uc791: \uaebc\uc9d0", "Automatic restart: off");
-            string wait = UiText.Pick("\uc790\ub3d9 \ub2e4\uc2dc \uc2dc\uc791 \ub300\uae30: ", "Automatic restart waits: ");
-            string no = UiText.Pick("\uc790\ub3d9 \ub2e4\uc2dc \uc2dc\uc791 \uc548 \ud568: ", "No automatic restart: ");
+            string start = UiText.Pick("\uc790\ub3d9 \ub2e4\uc2dc \uc2dc\uc791: ", "Automatic restart: ");
+            if (!automatic) return start + UiText.Pick("\uaebc\uc9d0", "off");
+            string wait = start + UiText.Pick("\uae30\ub2e4\ub9ac\ub294 \uc911 \u00b7 ", "waiting \u00b7 ");
+            string no = start + UiText.Pick("\ud560 \uc218 \uc5c6\uc74c \u00b7 ", "not possible \u00b7 ");
             switch (decision)
             {
-                case RestartPolicy.Restart: return UiText.Pick("\uc790\ub3d9 \ub2e4\uc2dc \uc2dc\uc791: \uace7 \uc2dc\uc791", "Automatic restart: about to start");
+                case RestartPolicy.Restart: return start + UiText.Pick("\uace7 \uc2dc\uc791", "about to start");
                 case "below-threshold": return thresholdGB > 0
-                    ? string.Format(inv, UiText.Pick("\uc790\ub3d9 \ub2e4\uc2dc \uc2dc\uc791: \uba54\ubaa8\ub9ac\uac00 {0:0.#} GB\uac00 \ub418\uba74", "Automatic restart: when memory reaches {0:0.#} GB"), thresholdGB)
-                    : UiText.Pick("\uc790\ub3d9 \ub2e4\uc2dc \uc2dc\uc791: \uc815\ud55c \uc2dc\uac04\uc774 \uc9c0\ub098\uba74", "Automatic restart: after the set number of hours");
-                case "window-open": return wait + UiText.Pick("\ucc3d\uc744 \ud2b8\ub808\uc774\ub85c \uc228\uae30\uba74 \uc9c4\ud589", "hide the window to the tray");
-                case "multi-window": return wait + UiText.Pick("\ucc3d\uc744 \ud558\ub098\ub9cc \ub0a8\uae30\uba74 \uc9c4\ud589", "keep only one window");
-                case "not-idle": return wait + string.Format(inv, UiText.Pick("{0}\ubd84 \ub3d9\uc548 \uc785\ub825\uc774 \uc5c6\uc73c\uba74 \uc9c4\ud589", "no input for {0} min"), idleMinutes);
+                    ? start + string.Format(inv, UiText.Pick("\uba54\ubaa8\ub9ac\uac00 {0:0.#} GB\uac00 \ub418\uba74", "when memory reaches {0:0.#} GB"), thresholdGB)
+                    : start + UiText.Pick("\uc815\ud55c \uc2dc\uac04\uc774 \uc9c0\ub098\uba74", "after the set number of hours");
+                case "window-open": return start + UiText.Pick("\ucc3d\uc744 \ud2b8\ub808\uc774\ub85c \uc228\uae30\uba74", "once the window is in the tray");
+                case "multi-window": return start + UiText.Pick("\ucc3d\uc774 \ud558\ub098\ub9cc \ub0a8\uc73c\uba74", "once only one window is left");
+                case "not-idle": return start + string.Format(inv, UiText.Pick("{0}\ubd84 \ub3d9\uc548 \uc785\ub825\uc774 \uc5c6\uc73c\uba74", "after {0} min without input"), idleMinutes);
                 case "cli-running":
-                case "cli-recent": return wait + string.Format(inv, UiText.Pick("Aside CLI\ub97c \uc4f4 \ub4a4 {0}\ubd84", "{0} min without the Aside CLI"), cliQuietMinutes);
+                case "cli-recent": return start + string.Format(inv, UiText.Pick("Aside CLI\ub97c \uc4f0\uc9c0 \uc54a\uc740 \uc9c0 {0}\ubd84\uc774 \uc9c0\ub098\uba74", "after {0} min without the Aside CLI"), cliQuietMinutes);
                 case "full-screen": return wait + UiText.Pick("\uc804\uccb4 \ud654\uba74 \uc0ac\uc6a9 \uc911", "a full-screen program is running");
-                case "media-playing": return wait + UiText.Pick("\uc18c\ub9ac \uc7ac\uc0dd \ub610\ub294 \ub179\uc74c \uc911", "sound is playing or recording");
-                case "audio-check": return wait + UiText.Pick("\uc18c\ub9ac \ud655\uc778 \uc911", "checking for sound");
-                case "audio-unknown": return wait + UiText.Pick("\uc18c\ub9ac \uc0c1\ud0dc\ub97c \ud655\uc778\ud558\uc9c0 \ubabb\ud568", "the sound state cannot be read");
-                case "backoff": return wait + UiText.Pick("\ucd5c\uadfc\uc5d0 \ub2e4\uc2dc \uc2dc\uc791\ud574 \uc26c\ub294 \uc911", "pausing after the last restart");
+                case "media-playing": return wait + UiText.Pick("\uc18c\ub9ac \uc7ac\uc0dd \ub610\ub294 \ub179\uc74c \uc911", "the browser plays or records sound");
+                case "audio-check": return start + UiText.Pick("\uc18c\ub9ac \ud655\uc778 \uc911", "checking for sound");
+                case "audio-unknown": return wait + UiText.Pick("\uc18c\ub9ac \uc0c1\ud0dc\ub97c \ud655\uc778\ud558\uc9c0 \ubabb\ud568", "Windows does not say whether there is sound");
+                case "backoff": return wait + UiText.Pick("\uc9c0\ub09c \ub2e4\uc2dc \uc2dc\uc791 \ub4a4 \uc26c\ub294 \uc911", "pausing after the last restart");
                 case "busy": return wait + UiText.Pick("\ube0c\ub77c\uc6b0\uc800\ub97c \uc2dc\uc791\ud558\ub294 \uc911", "the browser is starting");
                 case "no-exit-earlier": return no + UiText.Pick("\uc9c0\ub09c\ubc88\uc5d0 \ube0c\ub77c\uc6b0\uc800\uac00 \ub05d\ub098\uc9c0 \uc54a\uc558\uc74c", "the browser did not end last time");
                 case "unmeasurable": return no + UiText.Pick("\uba54\ubaa8\ub9ac\ub97c \uc7b4 \uc218 \uc5c6\uc74c", "memory cannot be measured");
-                case "no-relaunch-path": return no + UiText.Pick("\ube0c\ub77c\uc6b0\uc800 \uc2e4\ud589 \ud30c\uc77c\uc744 \ucc3e\uc9c0 \ubabb\ud568", "the browser's program file was not found");
+                case "no-relaunch-path": return no + UiText.Pick("\ube0c\ub77c\uc6b0\uc800 \uc2e4\ud589 \ud30c\uc77c\uc744 \ucc3e\uc9c0 \ubabb\ud568", "the program file was not found");
                 case "no-windows": return wait + UiText.Pick("\ube0c\ub77c\uc6b0\uc800 \ucc3d\uc774 \uc5c6\uc74c", "no browser window");
                 case "not-running": return wait + UiText.Pick("\ube0c\ub77c\uc6b0\uc800\uac00 \uaebc\uc838 \uc788\uc74c", "the browser is not running");
                 default: return no + decision;
@@ -2173,7 +2192,7 @@ namespace CloseToTrayHelper
                     foreach (string decision in RestartPolicy.Answers)
                     {
                         string line = RestartStatus(decision, true, 4, 10, 15);
-                        if (line.Length > 80 || line.EndsWith(": " + decision, StringComparison.Ordinal)) missing.Add(decision);
+                        if (line.Length > 80 || line.EndsWith(" " + decision, StringComparison.Ordinal)) missing.Add(decision);
                     }
                 }
             }
@@ -2277,6 +2296,9 @@ namespace CloseToTrayHelper
         private static string MEM_INFO_UNKNOWN { get { return UiText.Pick(
             "\ube0c\ub77c\uc6b0\uc800\uac00 \ubd99\uc7a1\uc740 \uba54\ubaa8\ub9ac: \uce21\uc815 \ubd88\uac00",
             "Memory held by the browser: cannot be measured"); } }
+        private static string MEM_INFO_NOT_RUNNING { get { return UiText.Pick(
+            "\uaebc\uc838 \uc788\uc74c",
+            "not running"); } }
         private static string BALLOON_HIGH { get { return UiText.Pick(
             "\ube0c\ub77c\uc6b0\uc800\uac00 \ubd99\uc7a1\uc740 \uba54\ubaa8\ub9ac\uac00 \ub9ce\uc2b5\ub2c8\ub2e4. \ud2b8\ub808\uc774 \uba54\ub274\uc5d0\uc11c \ub2e4\uc2dc \uc2dc\uc791\ud558\uba74 \ud480\ub9bd\ub2c8\ub2e4.",
             "The browser is holding a lot of memory. Restarting it from the tray menu frees it."); } }
@@ -2288,8 +2310,8 @@ namespace CloseToTrayHelper
             "\ube0c\ub77c\uc6b0\uc800\uac00 \ucc3d\uc744 \ub2eb\uc544\ub3c4 \ub05d\ub098\uc9c0 \uc54a\uc544 \uba54\ubaa8\ub9ac\ub97c \ud480\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4. \ube0c\ub77c\uc6b0\uc800\ub97c \uc9c1\uc811 \ub05d\ub0b4 \uc8fc\uc138\uc694.",
             "The browser did not end after its window closed, so its memory was not freed. Please end the browser yourself."); } }
         private static string BALLOON_FAILED { get { return UiText.Pick(
-            "\ube0c\ub77c\uc6b0\uc800\ub97c \ub2e4\uc2dc \uc5f4\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4. \ud2b8\ub808\uc774 \uba54\ub274\uc758 \ube0c\ub77c\uc6b0\uc800 \uc2dc\uc791\uc744 \ub20c\ub7ec \uc8fc\uc138\uc694.",
-            "The browser could not be opened again. Choose Start browser in the tray menu."); } }
+            "\ube0c\ub77c\uc6b0\uc800\ub97c \ub2e4\uc2dc \uc5f4\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4. \ud2b8\ub808\uc774 \uc544\uc774\ucf58\uc744 \ub204\ub974\uba74 \ub2e4\uc2dc \uc2dc\ub3c4\ud569\ub2c8\ub2e4.",
+            "The browser could not be opened again. Click the tray icon to try once more."); } }
         private static string BALLOON_MULTI { get { return UiText.Pick(
             "\ucc3d\uc774 \ub458 \uc774\uc0c1\uc774\uba74 \ub2e4\uc2dc \uc2dc\uc791\ud558\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4(\ub9c8\uc9c0\ub9c9 \ucc3d\ub9cc \ub418\uc0b4\uc544\ub098\uae30 \ub54c\ubb38). \ucc3d\uc744 \ud558\ub098\ub9cc \ub0a8\uae30\uace0 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc138\uc694.",
             "With two or more windows the browser is not restarted, because only the last one would come back. Keep one window and try again."); } }
@@ -2318,6 +2340,9 @@ namespace CloseToTrayHelper
         private static string BALLOON_WELCOME { get { return UiText.Pick(
             "\uc2dc\uacc4 \uc606\uc5d0 \uc544\uc774\ucf58\uc774 \uc0dd\uacbc\uc2b5\ub2c8\ub2e4(\uc548 \ubcf4\uc774\uba74 ^\ub97c \ub204\ub974\uc138\uc694). \ube0c\ub77c\uc6b0\uc800 \ucc3d\uc758 \u00d7\ub97c \ub204\ub974\uba74 \uc5ec\uae30\ub85c \uc228\uace0, \uc544\uc774\ucf58\uc744 \ub204\ub974\uba74 \ub2e4\uc2dc \uc5f4\ub9bd\ub2c8\ub2e4. \uc544\uc774\ucf58\uc744 \uc624\ub978\ucabd \ub2e8\ucd94\ub85c \ub204\ub974\uba74 \uba54\ub274\uac00 \ub098\uc635\ub2c8\ub2e4.",
             "The icon is next to the clock (press ^ if you do not see it). The \u00d7 of the browser window now hides it here, and a click on the icon opens it again. Right-click the icon for the menu."); } }
+        private static string BALLOON_WELCOME_MINIMIZE { get { return UiText.Pick(
+            "\uc2dc\uacc4 \uc606\uc5d0 \uc544\uc774\ucf58\uc774 \uc0dd\uacbc\uc2b5\ub2c8\ub2e4(\uc548 \ubcf4\uc774\uba74 ^\ub97c \ub204\ub974\uc138\uc694). \ube0c\ub77c\uc6b0\uc800 \ucc3d\uc744 \ucd5c\uc18c\ud654\ud558\uba74 \uc5ec\uae30\ub85c \uc228\uace0, \uc544\uc774\ucf58\uc744 \ub204\ub974\uba74 \ub2e4\uc2dc \uc5f4\ub9bd\ub2c8\ub2e4. \uc544\uc774\ucf58\uc744 \uc624\ub978\ucabd \ub2e8\ucd94\ub85c \ub204\ub974\uba74 \uba54\ub274\uac00 \ub098\uc635\ub2c8\ub2e4.",
+            "The icon is next to the clock (press ^ if you do not see it). A browser window that you minimize now hides here, and a click on the icon opens it again. Right-click the icon for the menu."); } }
         private static string BALLOON_ALREADY { get { return UiText.Pick(
             "\uc774\ubbf8 \uc2e4\ud589 \uc911\uc785\ub2c8\ub2e4. \uc2dc\uacc4 \uc606(\ub610\ub294 ^ \uc548)\uc758 \uc544\uc774\ucf58\uc744 \ub204\ub974\uc138\uc694.",
             "Already running. Click the icon next to the clock (it may be behind ^)."); } }
@@ -2336,6 +2361,9 @@ namespace CloseToTrayHelper
         private static string BALLOON_START_FAILED { get { return UiText.Pick(
             "\ube0c\ub77c\uc6b0\uc800\ub97c \uc2dc\uc791\ud558\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4. \ube0c\ub77c\uc6b0\uc800\ub97c \uc9c1\uc811 \uc5f4\uc5b4 \uc8fc\uc138\uc694.",
             "The browser could not be started. Please open it yourself."); } }
+        private static string BALLOON_NO_WINDOW_CAME { get { return UiText.Pick(
+            "\ube0c\ub77c\uc6b0\uc800\ub97c \uc2dc\uc791\ud588\uc9c0\ub9cc \ucc3d\uc774 \ub098\ud0c0\ub098\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4. \ube0c\ub77c\uc6b0\uc800\ub97c \uc9c1\uc811 \uc5f4\uc5b4 \uc8fc\uc138\uc694.",
+            "The browser was started, but no window has appeared. Please open it yourself."); } }
         private static string BALLOON_RESTARTED { get { return UiText.Pick(
             "\ube0c\ub77c\uc6b0\uc800\ub97c \ub2e4\uc2dc \uc2dc\uc791\ud588\uc2b5\ub2c8\ub2e4{0}. \ucc3d\uc740 \ud2b8\ub808\uc774\uc5d0 \uc788\uc2b5\ub2c8\ub2e4.",
             "The browser was restarted{0}. Its window is in the tray."); } }
@@ -2361,7 +2389,7 @@ namespace CloseToTrayHelper
         internal const int KIND_BROWSER = 1;
         internal const int KIND_CLI = 2;
         private const int KIND_UNKNOWN = -1;   // the process could not be read; not cached
-        private const int SIGNAL_SHOW_FOR_PROMPT = 1;
+        private const int SIGNAL_SHOW_WINDOW = 1;
         private const int SIGNAL_BALLOON_PROMPT = 2;
         private const int SIGNAL_BALLOON_NO_EXIT = 4;
         private const int SIGNAL_BALLOON_FAILED = 8;
@@ -2517,7 +2545,7 @@ namespace CloseToTrayHelper
             {
                 // Windows 11 puts a new icon behind the ^ button, so say once where it is.
                 _welcomeShown = true;
-                ShowBalloon(BALLOON_WELCOME, ToolTipIcon.Info);
+                ShowBalloon(_closeToTray ? BALLOON_WELCOME : BALLOON_WELCOME_MINIMIZE, ToolTipIcon.Info);
                 SavePrefs(false);
             }
         }
@@ -3043,7 +3071,7 @@ namespace CloseToTrayHelper
             int signals = Interlocked.Exchange(ref _uiSignals, 0);
             if (signals != 0)
             {
-                if (_exitPending && !_restartCritical) signals &= SIGNAL_SHOW_FOR_PROMPT;
+                if (_exitPending && !_restartCritical) signals &= SIGNAL_SHOW_WINDOW;
                 HandleRestartSignals(signals);
             }
             // An exit asked for while the browser was closed for a restart happens once it is open again.
@@ -3074,7 +3102,7 @@ namespace CloseToTrayHelper
             if (recovery != null) recovery.Scan(wins);
 
             if (pids.Count > 0) LearnBrowserPath(pids);
-            WatchLaunch(wins.Count > 0);
+            WatchLaunch(wins.Count > 0, pids.Count > 0);
 
             // After a memory restart of a browser that was in the tray, put its new windows back for a short
             // while: the browser restores them at normal size. Opening the browser from the tray (Show) ends this
@@ -3179,7 +3207,7 @@ namespace CloseToTrayHelper
         }
 
         // After a start: show the window once it is there if the user clicked for it, or say that none came.
-        private void WatchLaunch(bool windowThere)
+        private void WatchLaunch(bool windowThere, bool running)
         {
             if (Interlocked.Read(ref _launchedTicks) == 0 || _launchingAside) return;
             if (windowThere)
@@ -3189,11 +3217,11 @@ namespace CloseToTrayHelper
                 _showAfterLaunch = false;
                 if (show) ShowAllAsideWindows();
             }
-            else if (!LaunchSettling())
+            else if (!LaunchSettling(running))
             {
                 Interlocked.Exchange(ref _launchedTicks, 0);
                 _showAfterLaunch = false;
-                ShowBalloon(BALLOON_START_FAILED);
+                ShowBalloon(BALLOON_NO_WINDOW_CAME);
             }
         }
 
@@ -3214,7 +3242,7 @@ namespace CloseToTrayHelper
             bool running = pids.Count > 0;
             _miShow.Enabled = running;
             _miHide.Enabled = running;
-            _miStart.Enabled = !running && !_launchingAside && !LaunchSettling();
+            _miStart.Enabled = !running && !_launchingAside && !LaunchSettling(false);
             _miModeDel.Checked = (_mode == HideMode.DeleteTab);
             _miModeHide.Checked = (_mode == HideMode.HideWindow);
             CheckCloseHook();
@@ -3540,7 +3568,7 @@ namespace CloseToTrayHelper
         {
             // The sound probe answered: check the policy again in this pass.
             if ((signals & SIGNAL_AUDIO_DONE) != 0) _lastPolicyCheckUtc = DateTime.MinValue;
-            if ((signals & SIGNAL_SHOW_FOR_PROMPT) != 0) ShowAllAsideWindows();
+            if ((signals & SIGNAL_SHOW_WINDOW) != 0) ShowAllAsideWindows();
             if ((signals & SIGNAL_BALLOON_FAILED) != 0) ShowBalloon(BALLOON_FAILED);
             else if ((signals & SIGNAL_BALLOON_PROMPT) != 0) ShowBalloon(BALLOON_PROMPT);
             else if ((signals & SIGNAL_BALLOON_NO_EXIT) != 0) ShowBalloon(BALLOON_NO_EXIT);
@@ -3583,8 +3611,8 @@ namespace CloseToTrayHelper
             if (_miMemInfo == null) return;
             long shared = pids.Count > 0 ? MemoryProbe.MaxSharedCommit(pids) : -1;
             _lastSharedGB = MemoryProbe.ToGB(shared);
-            _miMemInfo.Text = _lastSharedGB < 0
-                ? MEM_INFO_UNKNOWN
+            _miMemInfo.Text = pids.Count == 0 ? MEM_INFO_PREFIX + MEM_INFO_NOT_RUNNING
+                : _lastSharedGB < 0 ? MEM_INFO_UNKNOWN
                 : MEM_INFO_PREFIX + _lastSharedGB.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " GB";
         }
 
@@ -3661,7 +3689,7 @@ namespace CloseToTrayHelper
                 {
                     // A window is still open, so a page asks something (for example "Leave site?"). The browser is
                     // open, so this part is not critical: show the window, tell the user, and wait for the answer.
-                    AddSignal(SIGNAL_SHOW_FOR_PROMPT | SIGNAL_BALLOON_PROMPT);
+                    AddSignal(SIGNAL_SHOW_WINDOW | SIGNAL_BALLOON_PROMPT);
                     _restartCritical = false;
                     int answer = WaitForPromptAnswer(mainHandle, mainOnly);
                     if (answer == PROMPT_EXITED)
@@ -3799,6 +3827,7 @@ namespace CloseToTrayHelper
                     bool rehide = rehideAfter && !_showAfterRestart;
                     psi.FileName = exe;
                     psi.Arguments = arguments;
+                    psi.WorkingDirectory = Path.GetDirectoryName(exe);
                     psi.UseShellExecute = true;
                     psi.WindowStyle = rehide ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal;
                     // Mark the relaunch before starting (settle time, rehide grace), so even a fast window is caught,
@@ -3828,6 +3857,8 @@ namespace CloseToTrayHelper
                     {
                         if (recovery.Confirmed)
                         {
+                            // The user clicked the icon meanwhile. The window may have come up minimized all the same.
+                            if (_showAfterRestart) AddSignal(SIGNAL_SHOW_WINDOW);
                             // From here on a missing window means that the user closed it, not that it is still coming.
                             Interlocked.Exchange(ref _relaunchedTicks, 0);
                             long end = DateTime.UtcNow.Ticks + TimeSpan.FromMilliseconds(REHIDE_AFTER_WINDOW_MS).Ticks;
@@ -3871,10 +3902,13 @@ namespace CloseToTrayHelper
             return t != 0 && DateTime.UtcNow.Ticks - t < TimeSpan.FromMilliseconds(Outside.RelaunchSettleMs).Ticks;
         }
 
-        private bool LaunchSettling()
+        // The same after an ordinary start. A browser that runs but has no window yet (the first start after sign-in
+        // can be slow) gets as long as a restarted one.
+        private bool LaunchSettling(bool running)
         {
             long t = Interlocked.Read(ref _launchedTicks);
-            return t != 0 && DateTime.UtcNow.Ticks - t < TimeSpan.FromMilliseconds(LAUNCH_SETTLE_MS).Ticks;
+            int limit = running ? Math.Max(LAUNCH_SETTLE_MS, Outside.RelaunchSettleMs) : LAUNCH_SETTLE_MS;
+            return t != 0 && DateTime.UtcNow.Ticks - t < TimeSpan.FromMilliseconds(limit).Ticks;
         }
 
         // Starts the browser. show = true (a click on the tray icon, -Show, -Toggle) leaves its window on screen;
@@ -3888,7 +3922,7 @@ namespace CloseToTrayHelper
                 Interlocked.Exchange(ref _rehideUntilTicks, 0);
                 return;
             }
-            if (_launchingAside || LaunchSettling())
+            if (_launchingAside || LaunchSettling(IsAsideBrowserRunning()))
             {
                 // Started already, no window yet. A second start would open a second window.
                 if (show) _showAfterLaunch = true;
@@ -3912,6 +3946,8 @@ namespace CloseToTrayHelper
                 try
                 {
                     var psi = new ProcessStartInfo();
+                    // Not the helper's own folder: Windows does not remove a folder that a running program works in.
+                    psi.WorkingDirectory = Path.GetDirectoryName(useScript ? _asideUpScript : exe);
                     if (useScript)
                     {
                         psi.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
@@ -4307,7 +4343,7 @@ if (-not ('CloseToTrayHelper.AsideTrayContext' -as [type])) {
 # -Restart is not an option of this script. Declaring it keeps PowerShell from reading it as a prefix of
 # -RestartBrowser, which would close and reopen the browser.
 if ($Restart) {
-    Out-Result ([ordered]@{ action = 'none'; error = 'unknown option -Restart'; browser = '-RestartBrowser'; helper = '-Stop, wait until the helper has exited (up to about 2 minutes while it finishes a browser restart), then start it again' }) '[close-to-tray] -Restart is not an option. To restart the browser use -RestartBrowser; to restart this helper use -Stop, wait until it has exited, then start it again.'
+    Out-Result ([ordered]@{ action = 'none'; error = 'unknown option -Restart'; browser = '-RestartBrowser'; helper = '-Stop, wait until the helper has exited (up to about 3 minutes while it finishes a browser restart), then start it again' }) '[close-to-tray] -Restart is not an option. To restart the browser use -RestartBrowser; to restart this helper use -Stop, wait until it has exited, then start it again.'
     exit 2
 }
 

@@ -32,6 +32,7 @@ NO_RESULT = "no result for this case"
 TABLE = ["test_close_to_tray.TestCloseToTray.test_restart_policy_table_passes"]
 PREFS = ["test_close_to_tray.TestCloseToTray.test_restart_prefs_are_validated"]
 SETTINGS = ["test_close_to_tray.TestCloseToTray.test_every_setting_is_handed_over"]
+OPTIONS = ["test_close_to_tray.TestCloseToTray.test_unknown_options_and_stray_words_are_errors"]
 
 
 def cases(*names: str) -> list[str]:
@@ -95,8 +96,16 @@ BROKEN = [
      '        [DllImport("user32.dll", EntryPoint = "ShowWindow")]\n        public static extern bool ShowWindowAsync(',
      cases("Hung_browser_does_not_block_the_helper"), "a hung browser takes the helper and the mouse with it"),
     # Starting the browser
-    ("start-twice", TRAY, "if (_launchingAside || LaunchSettling())", "if (_launchingAside)",
+    ("start-twice", TRAY, "if (_launchingAside || LaunchSettling(IsAsideBrowserRunning()))", "if (_launchingAside)",
      cases("Icon_clicked_twice_starts_the_browser_once_and_shows_it"), "two clicks open two windows"),
+    ("start-slow-browser-given-up", TRAY, "int limit = running ? Math.Max(LAUNCH_SETTLE_MS, Outside.RelaunchSettleMs) : LAUNCH_SETTLE_MS;",
+     "int limit = LAUNCH_SETTLE_MS;", cases("Slow_start_is_waited_for_while_the_browser_runs"),
+     "a false alarm and a second browser while the first one is still starting"),
+    ("start-in-the-own-folder", TRAY, "                    psi.WorkingDirectory = Path.GetDirectoryName(useScript ? _asideUpScript : exe);\n", "",
+     cases("Menu_and_settings_start_the_browser_into_the_tray", "Own_start_script_is_used"),
+     "the folder of the helper cannot be removed while the browser runs"),
+    ("start-welcome-promises-too-much", TRAY, "ShowBalloon(_closeToTray ? BALLOON_WELCOME : BALLOON_WELCOME_MINIMIZE,", "ShowBalloon(BALLOON_WELCOME,",
+     cases("First_start_says_where_the_icon_is_and_only_once"), "says that the X hides the window although that is switched off"),
     ("start-failure-not-told", TRAY, "                    AddSignal(SIGNAL_BALLOON_START_FAILED);\n", "",
      cases("Failed_start_is_told_and_can_be_tried_again"), "nothing happens and nobody says why"),
     # Restarting the browser
@@ -124,6 +133,11 @@ BROKEN = [
      "the window pops up after an automatic restart"),
     ("restart-loses-the-profile", TRAY, "RelaunchOptions.Build(NativeMethods.ProcessArguments(mainPid))", "RelaunchOptions.Build(null)", cases(RESTART),
      "the browser comes back with another profile"),
+    ("restart-file-name-becomes-an-option", TRAY, '                if (name == "single-argument") break;\n', "", TABLE + cases(RESTART),
+     "the name of an opened file gives the browser an option, for example to start another program"),
+    ("restart-end-of-options-ignored", TRAY, '                if (argument == "--") break;\n', "", TABLE, "a page or file name becomes an option of the browser"),
+    ("restart-click-forgotten", TRAY, "                            if (_showAfterRestart) AddSignal(SIGNAL_SHOW_WINDOW);\n", "",
+     cases("Icon_clicked_during_a_restart_opens_a_window_that_comes_up_minimized"), "a click on the icon during a restart has no effect"),
     ("restart-exit-leaves-it-closed", TRAY, "            if (_restartCritical)\n            {\n                // The browser is closed",
      "            if (_restartCritical && _cleanedUp)\n            {\n                // The browser is closed",
      cases("Exit_during_a_restart_waits_until_the_browser_is_back"), "ending the helper leaves the browser closed"),
@@ -142,6 +156,7 @@ BROKEN = [
      "waits for the wrong number of minutes"),
     ("setting-save-failure-not-told", TRAY, "                if (tell) ShowBalloon(BALLOON_SAVE_FAILED);\n", "",
      cases("Setting_that_cannot_be_saved_is_told"), "a choice is lost without a word"),
+    ("option-misspelled-is-ignored", TRAY, "[CmdletBinding(PositionalBinding = $false)]\n", "", OPTIONS, "-Quit starts a helper instead of ending one"),
     # Installer and uninstaller
     ("install-overwrites-edited-file", INSTALL, "            if ($before -notin $known) {\n", "            if ($false) {\n",
      install("edited_app_file_blocks_the_entire_upgrade", "foreign_skill_in_an_explicit_directory_blocks_before_anything_is_changed"),
@@ -165,11 +180,16 @@ BROKEN = [
      install("uninstall_self_deletes_preserves_user_files_and_guards_edits"), "a file that the user edited is lost"),
     ("uninstall-trusts-any-list", UNINSTALL, "if ($state.appDir -isnot [string] -or $state.appDir -ne $Owner) {", "if ($false) {",
      install("copied_app_manifest_and_shared_skills_rejected"), "removes the skills of another installation"),
+    ("uninstall-stops-at-a-folder-in-use", UNINSTALL,
+     '                Write-Host "Left an empty folder that another program is using. Delete it later: $Dir"\n', '                throw "in use: $Dir"\n',
+     install("uninstall_goes_on_when_a_program_works_in_the_folder"), "the settings stay and the uninstaller says that it failed"),
     # Runner of the skill
     ("runner-starts-a-planted-program", RUNNER, "        if not absolute:\n            continue\n", "",
      runner("current_folder_and_relative_path_entries_are_not_searched"), "starts an aside.cmd that lies in a downloaded folder"),
     ("runner-lets-cmd-run-the-script", RUNNER, "        if problem:\n            parser.exit(2, problem)\n", "",
      runner("refused_batch_script_runs_nothing"), "a part of the script runs as a Windows command"),
+    ("runner-forgets-quotation-marks", RUNNER, "        if units > WINDOWS_MAX_COMMAND_UNITS:\n", "        if False:\n",
+     runner("quotation_marks_count_twice_for_the_limit"), "a long script fails with an error of Windows"),
     ("runner-overwrites-an-earlier-result", RUNNER, '        out = stdout.open("xb")\n', '        out = stdout.open("wb")\n',
      runner("out_never_overwrites_results_of_a_second_call"), "two calls with the same folder mix their results"),
     ("runner-timeout-looks-fine", RUNNER, "            timed_out = True\n            exit_code = 124\n", "            timed_out = True\n            exit_code = 0\n",

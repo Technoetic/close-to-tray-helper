@@ -612,6 +612,23 @@ class TestBundleInstall(unittest.TestCase):
         self.assertFalse(self.app.parent.exists())
         self.assertEqual([s for s in self.skills if s.exists()], [])
 
+    def test_uninstall_goes_on_when_a_program_works_in_the_folder(self):
+        for folder in (self.app, self.app.parent):
+            with self.subTest(folder=folder.name):
+                self.install("-AppOnly")
+                prefs = self.app.parent / "prefs.json"
+                prefs.write_bytes(b"{}")
+                terminal = subprocess.Popen([sys.executable, "-c", "input()"], cwd=folder, stdin=subprocess.PIPE)
+                try:
+                    proc = self.uninstall("-StartupDir", self.startup)
+                    self.assertEqual(list(folder.iterdir()), [])
+                finally:
+                    terminal.communicate(b"\n")
+                note = next(line for line in proc.stdout.splitlines() if "empty folder" in line)
+                self.assertTrue(note.endswith(str(folder.relative_to(self.profile))), note)
+                self.assertFalse(prefs.exists())
+                self.assertIn("Uninstall complete.", proc.stdout)
+
     def test_helper_from_another_folder_is_left_alone(self):
         other = self.profile / "copy A"
         self.install("-AppDir", other, "-AppOnly")
@@ -910,6 +927,30 @@ class TestBundleInstall(unittest.TestCase):
                 self.assertFalse(self.app.exists())
                 self.assertEqual((custom / "aside-repl").exists(), bool(option))
                 self.assertEqual(lost in proc.stdout, not option)
+
+    def test_skill_of_an_old_version_in_another_folder_is_taken_over_first(self):
+        # Before v0.4.0 the helper did not record where it had put the skill.
+        self.install("-AppOnly")
+        target = self.profile / "old skills" / "aside-repl"
+        for name in SKILL_FILES:
+            (target / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.package / SKILL_SOURCE / name, target / name)
+        hashes = {str(Path(name)): [hashlib.sha256((target / name).read_bytes()).hexdigest().upper()] for name in SKILL_FILES}
+        (target / ".close-to-tray-bundle.json").write_text(
+            json.dumps({"format": "close-to-tray-helper/aside-repl/1", "files": hashes}), encoding="utf-8")
+        proc = self.uninstall("-StartupDir", self.startup, "-SkillsDir", target.parent, error_file="not registered")
+        self.assertIn("install.cmd -SkillsDir", proc.stdout)
+        self.assertTrue(self.app.exists())
+        self.install("-SkillsDir", target.parent)
+        self.uninstall("-StartupDir", self.startup)
+        self.assertFalse(target.exists())
+
+    def test_stray_word_and_backslash_before_a_quote_are_explained(self):
+        one, two = self.root / "one", self.root / "two"
+        self.install("-SkillsDir", f"{one},", two, error_file=two.name)
+        self.install("-AppDir", f'{one}"', error_file="before the closing quote")
+        self.install("-AppDir", self.package, error_file="extracted release")
+        self.assertEqual([path for path in (one, two, self.app) if path.exists()], [])
 
     def test_uninstall_accepts_two_skill_folders_in_one_argument(self):
         dirs = [self.profile / name for name in ("a, b", "c", "d")]

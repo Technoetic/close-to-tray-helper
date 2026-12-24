@@ -28,11 +28,9 @@ flowchart TD
 
 - **Near the corner** means at most 160 pixels from the right edge and 140 from the top. Clicks anywhere else are passed on after that one comparison.
 - **The only window** is counted at the click, not from an older list. So × still hides the last window when another one closed a moment before.
-- **The button is read ahead of time.** Whenever the browser has one open window, the helper asks UI Automation, on another thread, where the window's own close button is. It remembers the place relative to the corner, so moving or resizing the window does not matter, and reads it again every 60 seconds.
+- **The button is read ahead of time.** Whenever the browser has one open window, the helper asks UI Automation, on another thread, where the window's own close button is (the × of a tab lies further left and does not count). It remembers the place relative to the corner, so moving or resizing the window does not matter, and reads it again every 60 seconds.
 - **Asking costs at most 40 ms.** A busy browser cannot hold the mouse longer than that.
 - **The release of the button** that belongs to a hidden click is kept too, for up to 2 seconds, so the browser never gets half a click.
-
-![The × of a tab and the × of the window](visuals/data-uia-button.png)
 
 Closing the window in any other way (`Alt+F4`, × in the taskbar preview, a menu of the browser) does not pass through this hook and works as always.
 
@@ -51,7 +49,7 @@ Windows removes a mouse hook without telling its owner when the owner answers to
 
 The helper looks at the browser's windows every 350 ms. It only *posts* its requests to the browser. A browser that hangs therefore cannot block the tray menu, `-Stop` or your mouse; the window hides or returns when the browser is alive again. A second click on the tray icon within 400 ms is ignored, so that a double click does not undo itself, and a window that you brought back is left alone for the next 1.5 seconds.
 
-On exit, on `-Stop` and when you sign out, the helper removes the hook and gives every hidden window back.
+On exit, on `-Stop` and when you sign out, the helper removes the hook and gives every hidden window back to the taskbar, minimized.
 
 ## Memory restart
 
@@ -68,7 +66,7 @@ Aside `1.0.1116.2` opened 128 KB pieces of shared memory in its main process, ab
 | Measure, every 60 seconds | Reads `SharedCommitUsage` of the browser's processes and takes the largest. It never reads the memory itself. 1 GB is 1024³ bytes. |
 | Decide | All conditions in the [README](../README.md#memory-restart) must hold. Sound is asked for last, on another thread, and only a clear "no sound" counts. If the answer takes 5 seconds or the browser's processes changed meanwhile, the helper waits for the next check. |
 | Close | Posts `WM_CLOSE` to the window and waits up to 60 seconds for the browser to end; 60 seconds more if the window is gone but the process is still busy. It never ends a process by force. |
-| Open again | Starts the same program file with `--restore-last-session` and the switches it had before (such as another profile folder), but without web addresses or one-time switches. It waits up to 90 seconds for a window that stays. |
+| Open again | Starts the same program file with `--restore-last-session` and the options it was running with, such as another profile folder. It leaves out web addresses, one-time options, and everything after `--single-argument` or `--`: Windows puts the name of an opened file there, and a name must never become an option. It waits up to 90 seconds for a window that stays. |
 | Back to the tray | Minimizes the new window and hides it, unless you clicked the icon meanwhile. A message tells you what happened. |
 
 After a restart it pauses for 1 hour, after a failed one for 6 hours. These pauses are forgotten when the helper itself restarts. The helper cannot know which commands ran before it started, so the first automatic restart comes 15 minutes after its own start at the earliest.
@@ -99,7 +97,9 @@ While the browser is closed and not open again, **Exit** is grey, and `-Stop` ta
 
 A process is the browser if its file is `…\Application\Aside.exe` or carries the product name *Aside*, and the command line tool if the product name is *Aside CLI*. A window belongs to the browser if it is a top-level window of the class `Chrome_WidgetWin_1` (or `WinUIDesktopWin32WindowClass`) with a minimize button and no owner.
 
-The program file is looked for in this order: `-AsideExe`, the environment variable `ASIDE_EXE`, `asideExe` in the settings, then `Aside\Application\Aside.exe` in `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%LOCALAPPDATA%`. The first two are taken as they are; if the file is not there, the search ends. When the helper sees a browser running from another place, it remembers that place.
+The program file is looked for in this order: `-AsideExe`, the environment variable `ASIDE_EXE`, `asideExe` in the settings, then `Aside\Application\Aside.exe` in `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%LOCALAPPDATA%`. The first two are taken as they are; if the file is not there, the search ends. If the search finds nothing, the helper takes the program file of a browser that it sees running and remembers it in `asideExe`.
+
+After a start the helper waits 30 seconds for a window, or 90 while the process of the browser is running. Until then another click starts no second browser; it only means that the window should open on screen. If no window comes, a message says so.
 
 If a script named `aside-up.ps1` lies next to the helper, or you name one with `-AsideUpScript`, the helper runs it whenever it has to start the browser: from the menu, for a click on the tray icon, for `-Show`, `-Toggle` and `-StartAside`, and for *Start the browser with the helper*. A memory restart never uses it.
 

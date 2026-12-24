@@ -82,7 +82,7 @@ namespace CloseToTrayHelper.Tests
         private static bool s_registered;
 
         // Opens a window on a new thread and returns its handle. The thread ends when the window is destroyed.
-        public static IntPtr Open(string title, int x, int y, int width, int height, bool asks, out Thread thread)
+        public static IntPtr Open(string title, int x, int y, int width, int height, bool asks, bool minimized, out Thread thread)
         {
             IntPtr handle = IntPtr.Zero;
             int error = 0;
@@ -112,7 +112,7 @@ namespace CloseToTrayHelper.Tests
                     return;
                 }
                 lock (s_gate) s_states[handle].Asks = asks;
-                ShowWindow(handle, 5);
+                ShowWindow(handle, minimized ? 7 : 5);
                 ready.Set();
                 MSG msg;
                 while (GetMessageW(out msg, IntPtr.Zero, 0, 0) > 0)
@@ -175,7 +175,7 @@ namespace CloseToTrayHelper.Tests
 
         // The whole life of a separate browser process: hold memory the way the browser does, open one window after a
         // delay, end when it is gone (or stay without a window, like a browser that keeps running in the background).
-        public static void RunProcess(int sharedMB, int delayMs, bool asks, bool staysWithoutWindow)
+        public static void RunProcess(int sharedMB, int delayMs, bool asks, bool staysWithoutWindow, bool minimized)
         {
             MemoryMappedFile held = null;
             MemoryMappedViewAccessor view = null;
@@ -188,7 +188,7 @@ namespace CloseToTrayHelper.Tests
             }
             if (delayMs > 0) Thread.Sleep(delayMs);
             Thread window;
-            Open("Page - Test browser", 90, 70, 620, 420, asks, out window);
+            Open("Page - Test browser", 90, 70, 620, 420, asks, minimized, out window);
             window.Join();
             if (staysWithoutWindow) Thread.Sleep(120000);
             GC.KeepAlive(view);

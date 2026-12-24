@@ -1,5 +1,6 @@
 #requires -Version 5.1
-[CmdletBinding()]
+# A stray word ("-SkillsDir A, B" with a space) must be an error: it would bind to the next free parameter.
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [ValidateNotNullOrEmpty()][string] $AppDir = ([IO.Path]::Combine($env:LOCALAPPDATA, 'CloseToTrayHelper\app')),
     [ValidateNotNullOrEmpty()][string[]] $SkillsDir,
@@ -297,6 +298,9 @@ try {
 
     $app = Get-FullPath $AppDir
     if ($app -in $skillTargets) { throw "The application and skill cannot share a directory: $app" }
+    if ($app -eq (Get-FullPath $PSScriptRoot)) {
+        throw "The extracted release cannot be the application folder. Leave out -AppDir or name another folder: $app"
+    }
 
     $installed = Read-Installation 'app' $app
     $repairHint = ' Pass -Repair to move the existing files to a backup folder first.'
@@ -372,7 +376,8 @@ try {
 
     $appPlan = New-InstallPlan $installed $PSScriptRoot $appFiles $record -MoveExisting:($Repair -and !$installed.State)
     if ($appPlan.Conflict) {
-        $hint = if ($installed.State) { '' } else { '. The install manifest is missing.' + $repairHint }
+        $hint = if ($installed.State) { '. Restore that file or move it away, then run install.cmd again.' }
+                else { '. The install manifest is missing.' + $repairHint }
         throw "Existing or locally edited file requires manual review: $($appPlan.Conflict)$hint"
     }
     $plans = @($appPlan) + $skillPlans

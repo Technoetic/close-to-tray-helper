@@ -466,6 +466,20 @@ class TestRunRepl(unittest.TestCase):
         _, out, _ = self.assert_result(finished, 0)
         self.assertEqual(json.loads(out), [code])
 
+    @unittest.skipUnless(WINDOWS, "Windows command-line limit")
+    def test_quotation_marks_count_twice_for_the_limit(self):
+        folder = self.root / "work"
+        folder.mkdir()
+        (folder / "repl").write_text("import sys\nprint(len(sys.argv[1]))\n", encoding="ascii")
+
+        def run(quotes):
+            return self.run_runner([self.script('"' * quotes + "a" * (30000 - quotes))], self.env(), cwd=folder,
+                                   command=["-c", NATIVE_DRIVER, RUN_REPL])
+
+        self.assert_refused(run(3000), 2, "limit")
+        _, out, _ = self.assert_result(run(2000), 0)
+        self.assertEqual(out.strip(), b"30000")
+
     # Process lifetime
 
     def test_timeout_enforced_with_exit_124(self):

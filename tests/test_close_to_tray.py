@@ -226,8 +226,9 @@ class TestCloseToTray(unittest.TestCase):
             "restartAfterHours": 24, "restartIdleMinutes": 7, "restartCliQuietMinutes": 21, "language": "ko",
             "asideExe": "C:\\kept\\Aside.exe", "welcomeShown": True,
         }
-        with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            on, off = pool.map(self.policy_test, [json.dumps(body), json.dumps({"autoRestart": False, "restartAtGB": 6.5})])
+        wrong_kind = {"mode": ["HideWindow"], "autoStartAside": "false", "closeToTray": "false", "restartAtGB": 6.5}
+        with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            on, off, odd = pool.map(self.policy_test, map(json.dumps, [body, {"autoRestart": False, "restartAtGB": 6.5}, wrong_kind]))
         self.assertEqual(on["mode"], "HideWindow")
         settings = on["settings"]
         self.assertEqual({key: settings[key] for key in (
@@ -239,6 +240,18 @@ class TestCloseToTray(unittest.TestCase):
         self.assertEqual(off["mode"], "DeleteTab")
         self.assertFalse(off["settings"]["AutoRestart"])
         self.assertTrue(off["settings"]["CloseToTray"])
+        # A value of the wrong kind means the default for this one setting.
+        self.assertEqual(odd["mode"], "DeleteTab")
+        self.assertEqual([odd["settings"][key] for key in ("AutoStartAside", "CloseToTray", "RestartAtGB")], [False, True, 6.5])
+
+    def test_unknown_options_and_stray_words_are_errors(self) -> None:
+        # -PolicyTest keeps this harmless even for a script that would ignore the rest.
+        for extra in (["-Quit"], ["stray"]):
+            with self.subTest(extra=extra):
+                proc = _run_ps(["-File", str(TRAY_PS1), "-PolicyTest", "-Json", *extra], timeout=90)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout)
+                self.assertEqual(proc.stdout.strip(), "")
+                self.assertIn(extra[0].lstrip("-"), proc.stderr)
 
     def test_browser_file_is_found_in_the_documented_order(self) -> None:
         # Two files that exist everywhere stand in for the browser; only their paths matter.

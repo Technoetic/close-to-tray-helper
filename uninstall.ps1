@@ -1,5 +1,6 @@
 #requires -Version 5.1
-[CmdletBinding()]
+# A stray word ("-SkillsDir A, B" with a space) must be an error: it would bind to the next free parameter.
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [ValidateNotNullOrEmpty()][string] $AppDir = ([IO.Path]::Combine($env:LOCALAPPDATA, 'CloseToTrayHelper\app')),
     [string[]] $SkillsDir,
@@ -16,6 +17,7 @@ $ErrorActionPreference = 'Stop'
 $manifestName = '.close-to-tray-bundle.json'
 
 function Get-FullPath([string] $Path) {
+    if ($Path.Contains('"')) { throw "Not a path: $Path (leave out a backslash before the closing quote)" }
     $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     if ($full -ne [IO.Path]::GetPathRoot($full)) { $full = $full.TrimEnd('\', '/') }
     # Windows PowerShell expands DOS aliases in $PSScriptRoot. Record the same
@@ -159,6 +161,26 @@ function Read-BundleState($Text, $Manifest, $Kind, $Owner) {
     return $state
 }
 
+# An empty folder can still be the working directory of another program: of a
+# terminal, or for a moment of the helper that just ended. That is no reason to
+# stop, because the files are gone already and the rest has to be removed, too.
+function Remove-EmptyDir([string] $Dir) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ([IO.Directory]::Exists($Dir)) {
+        try {
+            Remove-Item -LiteralPath $Dir -Force -ErrorAction Stop
+            return $true
+        } catch {
+            if ($timer.Elapsed.TotalSeconds -ge 3) {
+                Write-Host "Left an empty folder that another program is using. Delete it later: $Dir"
+                return $false
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    return $true
+}
+
 function Remove-EmptyDirsUpTo([string] $Dir, [string] $StopAt) {
     $cur = Get-FullPath $Dir
     $stop = Get-FullPath $StopAt
@@ -166,7 +188,7 @@ function Remove-EmptyDirsUpTo([string] $Dir, [string] $StopAt) {
         if (-not (Test-Path -LiteralPath $cur -PathType Container)) { break }
         $items = @(Get-ChildItem -LiteralPath $cur -Force)
         if ($items.Count -gt 0) { break }
-        Remove-Item -LiteralPath $cur -Force
+        if (!(Remove-EmptyDir $cur)) { break }
         $cur = [IO.Path]::GetDirectoryName($cur)
     }
 }
@@ -431,9 +453,16 @@ try {
         }
         foreach ($target in $targets) {
             if (!$legacyApp -and $target -notin $appPlan.State.skillTargets) {
-                throw "Skill directory is not registered to this installation: $target"
+                throw ("Skill directory is not registered to this installation: $target. If a version before v0.4.0 " +
+                       "installed it, run install.cmd -SkillsDir `"$([IO.Path]::GetDirectoryName($target))`" from an " +
+                       'extracted release once, then uninstall again.')
             }
-            $sp = New-UninstallPlan 'aside-repl' $target
+            try { $sp = New-UninstallPlan 'aside-repl' $target }
+            catch {
+                $problem = $_.Exception.GetBaseException().Message.TrimEnd('.')
+                if ($problem -notmatch '-AppOnly') { $problem += '. Pass -AppOnly to leave the skills in place' }
+                throw "$problem."
+            }
             if ($sp) {
                 if (!$legacyApp -and $sp.State.format -ceq 'close-to-tray-helper/aside-repl/1') {
                     throw "Skill ownership unknown. Use -AppOnly to leave it in place: $target"
@@ -497,9 +526,7 @@ try {
         if (!$helper) { Remove-StagingFiles $prefsFile $parentRoot }
         if (Test-Path -LiteralPath $parentRoot -PathType Container) {
             $rem = @(Get-ChildItem -LiteralPath $parentRoot -Force)
-            if ($rem.Count -eq 0) {
-                Remove-Item -LiteralPath $parentRoot -Force
-            }
+            if ($rem.Count -eq 0) { $null = Remove-EmptyDir $parentRoot }
         }
     }
 

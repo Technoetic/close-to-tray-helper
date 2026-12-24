@@ -15,6 +15,8 @@ import time
 
 DEFAULT_TIMEOUT_SECONDS = 120
 WINDOWS_MAX_CODE_CHARS = 30000
+# What CreateProcess takes. It counts UTF-16 units, and every " needs a backslash.
+WINDOWS_MAX_COMMAND_UNITS = 32766
 # The file types CreateProcess can start, in the default PATHEXT order.
 WINDOWS_PROGRAM_TYPES = (".com", ".exe", ".bat", ".cmd")
 # cmd.exe drops everything after a line break and can act on the other characters.
@@ -253,6 +255,15 @@ def main(argv=None):
         problem = batch_problem(executable, code, candidates)
         if problem:
             parser.exit(2, problem)
+    elif sys.platform == "win32":
+        command = subprocess.list2cmdline([executable, "repl", code])
+        units = len(command.encode("utf-16-le", "surrogatepass")) // 2
+        if units > WINDOWS_MAX_COMMAND_UNITS:
+            parser.exit(
+                2,
+                "Script exceeds the Windows command-line limit once its quotation marks are escaped "
+                f"({units} > {WINDOWS_MAX_COMMAND_UNITS}).\n",
+            )
 
     try:
         if args.out is None:

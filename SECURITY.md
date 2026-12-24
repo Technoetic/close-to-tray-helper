@@ -22,7 +22,7 @@ The helper is [`close-to-tray.ps1`](close-to-tray.ps1), started by [`close-to-tr
 | **Mouse** | A low-level hook (`WH_MOUSE_LL`). It reads the position of left clicks and compares it with the Aside windows. It keeps back only the click on the × that hides the last window. Three times a second it also looks whether the pointer moved, to notice when Windows dropped the hook. | Hiding instead of closing. The hook exists only while **Close button (×) hides to tray** is ticked, and is removed when the helper exits or you sign out. |
 | **Keyboard and screen** | No keyboard hook. It reads only *when* the last input was, and whether something runs full-screen. | Waiting until you are away. |
 | **Aside's windows** | Reads their position and state, the place of the close button (UI Automation) and the title of a hidden window. A title names the open page; the helper keeps it in memory to notice a change and never stores or sends it. It hides, shows and minimizes these windows, removes and adds their taskbar button, and marks a completely hidden window with the property `CloseToTrayHelper_Hidden`. For a memory restart it asks the window to close (`WM_CLOSE`). | Its job. |
-| **Processes** | Opens each new process once, and again every minute, to read its file path. For programs named `Aside.exe` it also reads the product name in the file; for the browser, memory counters, start time and, for a restart, the command line. The access right is `PROCESS_QUERY_LIMITED_INFORMATION`, which cannot read or change memory; during a restart also `SYNCHRONIZE`, to wait for the end. | Finding the browser, measuring it, and opening it again as it was. |
+| **Processes** | Opens each new process once, and again every minute, to read its file path. For programs named `Aside.exe` it also reads the product name in the file; for the browser, memory counters, start time and, for a restart, the command line. From that it takes over the browser's own options and nothing else, so the name of an opened file or page can never become an option. The access right is `PROCESS_QUERY_LIMITED_INFORMATION`, which cannot read or change memory; during a restart also `SYNCHRONIZE`, to wait for the end. | Finding the browser, measuring it, and opening it again as it was. |
 | **Sound** | Asks Windows whether the browser plays or records anything. It hears nothing. | Only just before an automatic restart. |
 | **Files** | Writes `prefs.json` and, if you tick **Start at Windows sign-in**, one shortcut in your Startup folder. It writes no log. | Your settings. |
 | **Programs it starts** | The browser, or `aside-up.ps1` in its place (see below). | |
@@ -65,7 +65,7 @@ Releases are immutable: GitHub does not let anyone, including the maintainer, re
 - **마우스:** 왼쪽 클릭의 위치를 Aside 창과 견주어 봅니다. 마지막 창을 숨기는 × 클릭만 거두고 나머지는 그대로 넘깁니다. **닫기(×) 클릭 시 트레이로 숨기기**를 켠 동안에만 훅이 있고, 끝낼 때와 로그아웃할 때 없앱니다.
 - **키보드와 화면:** 키보드 훅이 없습니다. 마지막 입력이 *언제*였는지와 전체 화면 프로그램이 있는지만 봅니다.
 - **Aside 창:** 위치와 상태, 닫기 단추의 자리, 숨긴 창의 제목을 읽습니다. 제목에는 페이지 이름이 들어 있습니다. 바뀌었는지 보려고 메모리에만 두고, 적거나 보내지 않습니다.
-- **프로세스:** 새 프로세스의 파일 경로를 읽습니다. 브라우저는 메모리 계수, 시작 시각, (다시 시작할 때) 명령줄도 읽습니다. 메모리 내용을 읽거나 바꿀 수 없는 권한(`PROCESS_QUERY_LIMITED_INFORMATION`)만 씁니다.
+- **프로세스:** 새 프로세스의 파일 경로를 읽습니다. 브라우저는 메모리 계수, 시작 시각, (다시 시작할 때) 명령줄도 읽습니다. 명령줄에서는 브라우저의 옵션만 이어받으며, 열었던 파일이나 페이지의 이름은 넘기지 않습니다. 메모리 내용을 읽거나 바꿀 수 없는 권한(`PROCESS_QUERY_LIMITED_INFORMATION`)만 씁니다.
 - **파일:** `prefs.json`과, 켰을 때 시작프로그램 바로 가기 하나만 씁니다. 기록 파일은 없습니다.
 
 **하지 않는 일:** 네트워크 연결, 브라우저에 코드 넣기, 브라우저 파일·프로필 고치기, 프로세스 강제 종료, 관리자 권한 요구. 자동 다시 시작은 새로 설치하면 꺼져 있습니다.
