@@ -95,6 +95,9 @@ function Get-Advice([string] $Problem) {
             return 'Clear the Read-only box in the properties of that file, then try again.'
         }
         '-(?:Repair|AppOnly)' { return }
+        '^Cannot (?:read|write|create|replace|move|remove) ' {
+            return 'If another program has that file open, close the program, then try again.'
+        }
         '^(?:Unrecognized install manifest|Missing primary file in manifest|Invalid (?:skill list|skill directory|file or hashes in manifest)): ' {
             return "The list of installed files is damaged. Run install.cmd -Repair -AppDir `"$app`" from an extracted release, then uninstall again."
         }

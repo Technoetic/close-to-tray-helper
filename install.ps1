@@ -318,8 +318,9 @@ try {
     if ($skipSkillInstall -and $installed.State -and $installed.State.format -clike '*/1') {
         # The list of that version names no skills, and the new one is only right about skills that this run installs.
         try {
-            $old = @(Get-SkillTargets @(Resolve-DefaultSkillDirs $true) |
-                Where-Object { Test-Path -LiteralPath (Join-Path $_ $manifestName) -PathType Leaf })
+            $old = @(Get-SkillTargets @(Resolve-DefaultSkillDirs $true) | Where-Object {
+                try { (Read-Installation 'aside-repl' $_).State } catch { $false }   # no list, or one of another installation
+            })
             if ($old.Count) {
                 $notes += "The uninstaller will leave these skills of the older version behind unless you run install.cmd once without -AppOnly: $($old -join ', ')"
             }
@@ -343,6 +344,7 @@ try {
             $plan = $null
             $lost = if ($recordOnly -and !(Test-DriveOf $target)) { 'its drive is missing' } else { '' }
             try {
+                if ($target -notmatch '^[A-Za-z]:\\') { throw "A skill folder has to be on a drive with a letter: $target" }
                 if (!$lost) { $skill = Read-Installation 'aside-repl' $target }
                 if ($skill -and $recordOnly -and !$skill.State) {
                     $lost = if ($skill.Problem) { 'its manifest is not from this installation' }

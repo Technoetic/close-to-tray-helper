@@ -103,6 +103,9 @@ class TestReleaseBundle(unittest.TestCase):
             done = build("tagged", "--tag", f"v{VERSION}")
             self.assertEqual(done.returncode, 0, done.stderr)
 
+            tool.write_text(tool.read_text(encoding="utf-8") + "# another list of files\n", encoding="utf-8")
+            assert_refused("commit these files first: tools/build_release_zip.py")
+            python(*sys.version_info[:2])
             with (repo / "SECURITY.md").open("ab") as file:
                 file.write(b"\r\none more line\r\n")
             assert_refused("commit these files first: SECURITY.md")

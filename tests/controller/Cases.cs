@@ -99,6 +99,7 @@ namespace CloseToTrayHelper.Tests
                 if (start != null) start(info);
                 return null;
             };
+            Outside.WindowDpi = NativeMethods.WindowDpi;
             Outside.IdleSeconds = () => Idle;
             Outside.FullScreen = () => FullScreen;
             Outside.Audio = pids =>
@@ -201,6 +202,7 @@ namespace CloseToTrayHelper.Tests
         public int CloseRequests { get { return Ask(BrowserWindow.CLOSE_COUNT, 0) - 1; } }
         public void AskBeforeClose(bool on) { Ask(BrowserWindow.ASK_BEFORE_CLOSE, on ? 1 : 0); }
         public void DelayHitTests(int ms) { Ask(BrowserWindow.DELAY_HIT_TESTS, ms); }
+        public void XIsEverywhere(bool on) { Ask(BrowserWindow.X_IS_EVERYWHERE, on ? 1 : 0); }
         public void Block(int ms) { NativeMethods.PostMessage(Handle, BrowserWindow.BLOCK, new IntPtr(ms), IntPtr.Zero); }
         public void Destroy() { if (Exists) Ask(BrowserWindow.DESTROY, 0); }
         public void Close() { NativeMethods.PostMessage(Handle, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero); }
@@ -542,12 +544,18 @@ namespace CloseToTrayHelper.Tests
 
         public static void Until(Func<bool> done, string what, int limitMs)
         {
+            if (!Within(limitMs, done)) throw new Failed("waited " + limitMs + " ms for: " + what + Heard());
+        }
+
+        public static bool Within(int limitMs, Func<bool> done)
+        {
             var watch = Stopwatch.StartNew();
             while (!done())
             {
-                if (watch.ElapsedMilliseconds > limitMs) throw new Failed("waited " + limitMs + " ms for: " + what + Heard());
+                if (watch.ElapsedMilliseconds > limitMs) return false;
                 Thread.Sleep(10);
             }
+            return true;
         }
 
         public static void Stays(Func<bool> ok, string what, int ms)
@@ -1057,6 +1065,34 @@ namespace CloseToTrayHelper.Tests
                 Native.ShowWindow(w.Handle, 3);
                 Check.That(s.Helper.ClickX(w), HIDES_ON_X);
                 Check.Until(() => w.ButtonHidden, "hidden");
+            }
+        }
+
+        // Frames grow with the scaling of the screen: at 250 % the X lies farther from the corner than 160 pixels.
+        public static void X_far_from_the_corner_counts_on_a_scaled_screen()
+        {
+            using (var s = new Scene())
+            {
+                var w = s.OpenAndStart();
+                w.AskBeforeClose(true);
+                RECT frame, button = new RECT();
+                NativeMethods.GetWindowRect(w.Handle, out frame);
+                var far = new POINT { X = frame.Right - 250, Y = w.X().Y };
+
+                // The search for the button, told that the corner is 50 pixels away from it.
+                Outside.WindowDpi = h => 96;
+                Check.Until(() => CloseButtonInterceptor.TryFindCloseButtonRectViaUia(w.Handle, frame, out button), "the X is found");
+                frame.Right = button.Right + 50;
+                Check.That(!CloseButtonInterceptor.TryFindCloseButtonRectViaUia(w.Handle, frame, out button), "at 100 % that is the X of a tab");
+                Outside.WindowDpi = h => 240;
+                Check.Until(() => CloseButtonInterceptor.TryFindCloseButtonRectViaUia(w.Handle, frame, out button), "at 250 % it is the X of the window");
+
+                // A click 250 pixels away from the corner, on a window that takes it for a click on its X.
+                w.XIsEverywhere(true);
+                Outside.WindowDpi = h => 96;
+                Check.That(!s.Helper.Click(w, far), "at 100 % nothing so far from the corner is an X");
+                Outside.WindowDpi = h => 240;
+                Check.That(s.Helper.Click(w, far), HIDES_ON_X + " at 250 %");
             }
         }
 
@@ -1616,14 +1652,17 @@ namespace CloseToTrayHelper.Tests
                 w = s.WindowOf(again());
                 Check.Until(() => w.ButtonHidden, "the new window goes to the tray");
                 Check.Until(() => !(bool)s.Helper.Get("_restarting"), "the restart is over", 10000);
-                // The helper minimizes new windows for a few seconds. Here it goes on, so it has to notice the user.
+                // The helper minimizes new windows for a few seconds. Here it goes on, so it has to notice the user, who
+                // brings the window back again and again (Alt+Tab). It may take the window away twice, but not every time.
                 s.Helper.Set("_rehideUntilTicks", NativeMethods.AwakeTime().AddMinutes(1).Ticks);
-                for (int i = 0; i < 2; i++)
+                int taken = -1;
+                do
                 {
-                    Native.ShowWindow(w.Handle, NativeMethods.SW_RESTORE);   // Alt+Tab
-                    Thread.Sleep(1000);
+                    Check.That(++taken < 3, "a window that the user brings back stays open");
+                    Check.Until(() => w.ButtonHidden && s.Helper.Note(w, e => e.Settled), "hidden");
+                    Native.ShowWindow(w.Handle, NativeMethods.SW_RESTORE);
                 }
-                Check.Stays(() => w.Open, "the window is open", 1000);
+                while (Check.Within(3000, () => !w.Open));
             }
         }
 

@@ -576,7 +576,7 @@ class PassedClicks:
     """Hears the left clicks that the helper lets through: Windows asks the newest mouse hook first, and this one is older."""
 
     def __init__(self):
-        self.last = 0.0
+        self.heard = []  # for every press and release: the time, the window under the pointer, and its class
         ready = threading.Event()
         threading.Thread(target=self._run, args=(ready,), daemon=True).start()
         ready.wait(10)
@@ -590,8 +590,10 @@ class PassedClicks:
             user32.DispatchMessageW(ctypes.byref(msg))
 
     def _heard(self, code, wparam, lparam):
-        if code >= 0 and wparam == WM_LBUTTONDOWN:
-            self.last = time.time()
+        if code >= 0 and wparam in (WM_LBUTTONDOWN, WM_LBUTTONUP):
+            x, y = ctypes.cast(lparam, ctypes.POINTER(ctypes.c_long))[0:2]
+            top = window_at(x, y)
+            self.heard.append((time.time(), top, window_class(top)))
         return user32.CallNextHookEx(None, code, wparam, lparam)
 
 

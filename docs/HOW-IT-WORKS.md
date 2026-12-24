@@ -95,7 +95,7 @@ While the browser is closed and not open again, **Exit** is grey, and `-Stop` ta
 
 ## Finding and starting the browser
 
-A process is the browser if its file is `…\Application\Aside.exe` or carries the product name *Aside*, and the command line tool if the product name is *Aside CLI*. When an update renames the program file of a running browser, the helper still knows the process, and a memory restart starts the new file at the old place. A window belongs to the browser if it is a top-level window of the class `Chrome_WidgetWin_1` (or `WinUIDesktopWin32WindowClass`) with a minimize button and no owner.
+A process is the browser if its file is `…\Application\Aside.exe` or carries the product name *Aside*, and the command line tool if the product name is *Aside CLI*. When an update renames the program file of a running browser, the helper still knows the process, and a memory restart starts the new file at the old place. A helper that is started after that does not know it: restart the browser once. A window belongs to the browser if it is a top-level window of the class `Chrome_WidgetWin_1` (or `WinUIDesktopWin32WindowClass`) with a minimize button and no owner.
 
 The program file is looked for in this order: `-AsideExe`, the environment variable `ASIDE_EXE`, `asideExe` in the settings, then `Aside\Application\Aside.exe` in `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%LOCALAPPDATA%`. The first two are taken as they are; if the file is not there, the search ends. If the search finds nothing, the helper takes the program file of a browser that it sees running and remembers it in `asideExe`.
 

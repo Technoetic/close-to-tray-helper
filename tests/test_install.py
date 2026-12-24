@@ -998,6 +998,24 @@ class TestBundleInstall(unittest.TestCase):
         self.uninstall("-StartupDir", self.startup)
         self.assertEqual([skill for skill in self.skills if skill.exists()], [])
 
+    def test_app_only_update_does_not_name_the_skills_of_another_installation(self):
+        self.install("-AllHosts")
+        other = self.root / "second copy"
+        self.install("-AppDir", other, "-AppOnly")
+        self.as_older_version(other, "app")
+        self.assertNotIn("without -AppOnly", self.install("-AppDir", other, "-AppOnly").stdout)
+
+    def test_skill_folder_on_a_network_path_is_refused(self):
+        share = r"\\invalid-host\share"
+        self.env["CLAUDE_CONFIG_DIR"] = share
+        for options in (("-SkillsDir", share), ()):
+            with self.subTest(options=options):
+                said = self.install(*options, error_file="has to be on a drive with a letter").stdout
+                self.assertIn("-AppOnly", said)
+                self.assertNotIn("damaged", said)
+                self.assertFalse(self.app.exists())
+        self.install("-AppOnly")
+
     def test_stray_word_and_backslash_before_a_quote_are_explained(self):
         one, two = self.root / "one", self.root / "two"
         self.install("-SkillsDir", f"{one},", two, error_file=two.name)
@@ -1014,12 +1032,12 @@ class TestBundleInstall(unittest.TestCase):
         self.assertEqual([t.exists() for t in targets], [False, False, True])
 
     def test_uninstall_line_with_an_option_from_the_readme(self):
-        """After /k, cmd.exe keeps or drops the quotation marks, depending on whether the path has a space."""
-        line = re.search(r'^cmd /k "%LOCALAPPDATA%.*$', (REPO / "README.md").read_text(encoding="utf-8"), re.M).group(0)
+        """After /k, cmd.exe keeps or drops the outer quotation marks, depending on the characters in the path."""
+        line = re.search(r'^cmd /k ""%LOCALAPPDATA%.*"$', (REPO / "README.md").read_text(encoding="utf-8"), re.M).group(0)
         self.assertIn(f"\n{line}\n", (REPO / "README.ko.md").read_text(encoding="utf-8"))
         startup = self.root / "startup"
         startup.mkdir()
-        for name in ("with a space", "without"):
+        for name in ("with a space", "without", "R&D", "Kim(x)"):
             with self.subTest(name):
                 local = self.root / name
                 self.env["LOCALAPPDATA"] = str(local)
@@ -1027,7 +1045,7 @@ class TestBundleInstall(unittest.TestCase):
                 self.install("-AppOnly")
                 prefs.write_bytes(b"{}")
                 # The Run window of Windows puts the folder in place of the variable. "exit" closes the window at the end.
-                done = subprocess.run(line.replace("%LOCALAPPDATA%", str(local)) + f" -StartupDir {startup}", input="exit\n",
+                done = subprocess.run(f'{line[:-1].replace("%LOCALAPPDATA%", str(local))} -StartupDir {startup}"', input="exit\n",
                                       env=self.env, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                       errors="replace", timeout=100, creationflags=CREATE_NO_WINDOW)
                 self.assertFalse(app.exists(), done.stdout)
@@ -1220,6 +1238,9 @@ class TestBundleInstall(unittest.TestCase):
         self.addCleanup(lambda: read_only.exists() and read_only.chmod(0o666))
         self.assertIn("Clear the Read-only box", self.install("-AppOnly", error_file="Read-only file").stdout)
         read_only.chmod(0o666)
+        with read_only.open("rb"):
+            self.assertIn("close the program", self.install("-AppOnly", error_file="Cannot replace").stdout)
+        self.install("-AppOnly")
 
         manifest = self.app / ".close-to-tray-bundle.json"
         good = json.loads(manifest.read_text(encoding="utf-8"))

@@ -204,10 +204,14 @@ function ConvertTo-PrefNumber($Value, [double]$Min, [double]$Max, [double]$Defau
     return $n
 }
 
-# Another program (a backup, a virus scanner) can hold the file for a moment, most of all right after sign-in.
+# Another program (a backup, a virus scanner) can hold the file for a moment, most of all right after sign-in. One that has
+# it open for writing but shares it is no reason to go without the settings.
 function Read-TextPatiently([string]$Path) {
     for ($try = 1; ; $try++) {
-        try { return [System.IO.File]::ReadAllText($Path) }
+        try {
+            $file = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+            try { return (New-Object System.IO.StreamReader($file)).ReadToEnd() } finally { $file.Dispose() }
+        }
         catch {
             if ($try -ge 10 -or $_.Exception.GetBaseException() -isnot [System.IO.IOException]) { throw }
             Start-Sleep -Milliseconds 200
@@ -234,37 +238,38 @@ function Read-TrayPrefs([string]$Path) {
         try {
             $obj = ConvertFrom-Json -InputObject (Read-TextPatiently $Path)
             if ($obj -isnot [System.Management.Automation.PSCustomObject]) { throw 'not a JSON object' }
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'mode') -and ($obj.mode -is [string]) -and ($obj.mode -in 'DeleteTab', 'HideWindow')) {
+            $names = @($obj.PSObject.Properties | ForEach-Object { $_.Name })   # none for {}
+            if (($names -contains 'mode') -and ($obj.mode -is [string]) -and ($obj.mode -in 'DeleteTab', 'HideWindow')) {
                 $prefs.mode = [string]$obj.mode
             }
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'autoStartAside') -and $obj.autoStartAside -is [bool]) {
+            if (($names -contains 'autoStartAside') -and $obj.autoStartAside -is [bool]) {
                 $prefs.autoStartAside = [bool]$obj.autoStartAside
             }
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'closeToTray') -and $obj.closeToTray -is [bool]) {
+            if (($names -contains 'closeToTray') -and $obj.closeToTray -is [bool]) {
                 $prefs.closeToTray = [bool]$obj.closeToTray
             }
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'autoRestart') -and $obj.autoRestart -is [bool]) {
+            if (($names -contains 'autoRestart') -and $obj.autoRestart -is [bool]) {
                 $prefs.autoRestart = [bool]$obj.autoRestart
             }
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'restartAtGB')) {
+            if ($names -contains 'restartAtGB') {
                 $prefs.restartAtGB = ConvertTo-PrefNumber $obj.restartAtGB 0.5 1024 4.0 $true
             }
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'restartAfterHours')) {
+            if ($names -contains 'restartAfterHours') {
                 $prefs.restartAfterHours = ConvertTo-PrefNumber $obj.restartAfterHours 1 720 0.0 $true
             }
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'restartIdleMinutes')) {
+            if ($names -contains 'restartIdleMinutes') {
                 $prefs.restartIdleMinutes = [int](ConvertTo-PrefNumber $obj.restartIdleMinutes 1 1440 10 $false)
             }
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'restartCliQuietMinutes')) {
+            if ($names -contains 'restartCliQuietMinutes') {
                 $prefs.restartCliQuietMinutes = [int](ConvertTo-PrefNumber $obj.restartCliQuietMinutes 1 1440 15 $false)
             }
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'language') -and ($obj.language -is [string]) -and ($obj.language -cin 'auto', 'ko', 'en')) {
+            if (($names -contains 'language') -and ($obj.language -is [string]) -and ($obj.language -cin 'auto', 'ko', 'en')) {
                 $prefs.language = [string]$obj.language
             }
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'asideExe') -and ($obj.asideExe -is [string]) -and ($obj.asideExe -match '^[A-Za-z]:\\[^<>"|?*]+\.exe$')) {
+            if (($names -contains 'asideExe') -and ($obj.asideExe -is [string]) -and ($obj.asideExe -match '^[A-Za-z]:\\[^<>"|?*]+\.exe$')) {
                 $prefs.asideExe = [string]$obj.asideExe
             }
-            if ($obj -and ($obj.PSObject.Properties.Name -contains 'welcomeShown') -and $obj.welcomeShown -is [bool]) {
+            if (($names -contains 'welcomeShown') -and $obj.welcomeShown -is [bool]) {
                 $prefs.welcomeShown = [bool]$obj.welcomeShown
             }
         } catch {
@@ -875,7 +880,7 @@ namespace CloseToTrayHelper
 
         public bool SameLayout(IntPtr hwnd)
         {
-            return Frame == FrameOf(hwnd) && Dpi == NativeMethods.WindowDpi(hwnd);
+            return Frame == FrameOf(hwnd) && Dpi == Outside.WindowDpi(hwnd);
         }
 
         public RECT On(RECT window)
@@ -1069,7 +1074,7 @@ namespace CloseToTrayHelper
                 {
                     RECT before, after, button;
                     int frame = CloseButtonSpot.FrameOf(hwnd);
-                    uint dpi = NativeMethods.WindowDpi(hwnd);
+                    uint dpi = Outside.WindowDpi(hwnd);
                     // A window that moved while it was read gives a wrong distance: drop that answer.
                     if (NativeMethods.GetWindowRect(hwnd, out before) &&
                         TryFindCloseButtonRectViaUia(hwnd, before, out button) &&
@@ -1133,7 +1138,7 @@ namespace CloseToTrayHelper
                 const int maxVisited = 80;
                 const int maxDepth = 5;
 
-                uint dpi = NativeMethods.WindowDpi(hwnd);
+                uint dpi = Outside.WindowDpi(hwnd);
                 int topBandBottom = winRect.Top + Scaled(72, dpi);
                 int rightEdgeMin = winRect.Right - Scaled(28, dpi);
                 int rightEdgeMax = winRect.Right + Scaled(8, dpi);
@@ -1298,7 +1303,7 @@ namespace CloseToTrayHelper
                 RECT winRect;
                 if (!NativeMethods.GetWindowRect(topWnd, out winRect)) return false;
 
-                uint dpi = NativeMethods.WindowDpi(topWnd);
+                uint dpi = Outside.WindowDpi(topWnd);
                 bool inTopRightCorner =
                     pt.X >= (winRect.Right - Scaled(160, dpi)) &&
                     pt.X <= (winRect.Right + 4) &&
@@ -2292,6 +2297,7 @@ namespace CloseToTrayHelper
     {
         internal static Func<int, int> Classify = AsideTrayContext.ClassifyAsideProcess;
         internal static Func<ProcessStartInfo, Process> Start = info => Process.Start(info);
+        internal static Func<IntPtr, uint> WindowDpi = NativeMethods.WindowDpi;
         internal static Func<int> IdleSeconds = NativeMethods.IdleSeconds;
         internal static Func<bool> FullScreen = NativeMethods.UserIsBusyFullScreen;
         internal static Func<HashSet<int>, AudioState> Audio = AudioActivity.Probe;

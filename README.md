@@ -49,10 +49,10 @@ From v0.3.0 to v0.4.1 automatic restart was on by default. If you update from on
 
 Press `Win+R`, paste **`%LOCALAPPDATA%\CloseToTrayHelper\app\uninstall.cmd`** and press Enter. It ends the helper, gives hidden windows back, and removes the program, its sign-in shortcut, its settings and the skills it installed. If you edited one of these files, it names the file and stops before it removes anything; `-Force` removes it too. The browser is not touched.
 
-With an option, use this line instead. It leaves the window open, so that you can read the answer:
+With an option, use this line instead, with all its quotation marks. It leaves the window open, so that you can read the answer:
 
 ```text
-cmd /k "%LOCALAPPDATA%\CloseToTrayHelper\app\uninstall.cmd" -KeepPrefs
+cmd /k ""%LOCALAPPDATA%\CloseToTrayHelper\app\uninstall.cmd" -KeepPrefs"
 ```
 
 <details>
@@ -259,7 +259,7 @@ Would you like to change something? [CONTRIBUTING.md](CONTRIBUTING.md) says how,
   - English menu and messages next to Korean. A first message says where the icon is.
   - × hides the window even when the browser is busy, right after it was moved or restored, and right after another window closed. Windows can drop the mouse hook without notice; the helper now sees that and sets it again.
   - If the helper was killed, a new one finds the windows hidden with **Hiding: completely** again, and a maximized window comes back maximized. A browser that hangs no longer blocks the menu.
-  - A restarted browser keeps its profile and other switches. Failures are reported instead of ignored, and errors of the installer say what to do.
+  - A restarted browser keeps its profile and other switches. Failures are reported instead of ignored, and common errors of the installer say what to do.
   - An idle helper uses about a thirteenth of the processor time it used before.
   - Options that do not exist are refused. `install.cmd -Restart` and `uninstall.cmd` find the running helper. (**In v0.4.1 they do not:** exit the helper from its menu before you run the old uninstaller.) New: `-Repair`.
   - The skill's runner never starts an `aside` from the current folder, refuses scripts that a `.cmd` file would change, and ends its child processes when it is killed.

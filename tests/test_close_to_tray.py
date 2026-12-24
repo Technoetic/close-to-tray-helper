@@ -300,16 +300,18 @@ class TestCloseToTray(unittest.TestCase):
                 self.assertEqual({key: settings[key] for key in expected}, expected)
 
     def test_settings_file_that_cannot_be_read_is_noticed(self) -> None:
-        bodies = {"cut off": '{"autoRestart": true,', "empty": "", "a list": "[]", "a word": '"on"', "readable": '{"autoRestart": true}'}
+        # (name, contents of the file, expected (PrefsUnreadable, AutoRestart))
+        files = [("cut off", '{"autoRestart": true,', (True, False)), ("empty", "", (True, False)), ("a list", "[]", (True, False)),
+                 ("a word", '"on"', (True, False)), ("sets nothing", "{}", (False, False)), ("readable", '{"autoRestart": true}', (False, True))]
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            answers = dict(zip(bodies, pool.map(self.policy_test, bodies.values())))
-        for name, answer in answers.items():
+            answers = list(pool.map(lambda file: self.policy_test(file[1])["settings"], files))
+        for (name, _, expected), settings in zip(files, answers):
             with self.subTest(file=name):
-                self.assertEqual((answer["settings"]["PrefsUnreadable"], answer["settings"]["AutoRestart"]),
-                                 (name != "readable", name == "readable"))
+                self.assertEqual((settings["PrefsUnreadable"], settings["AutoRestart"]), expected)
 
     def test_settings_file_in_use_is_read_a_moment_later(self) -> None:
-        # Another program holds the file for a second, as a backup or a virus scanner may do right after sign-in.
+        # Another program keeps everybody out for a second, as a backup or a virus scanner may do right after sign-in. Then
+        # one has the file open for writing all the time and lets others read it.
         with tempfile.TemporaryDirectory() as td:
             path = pathlib.Path(td) / "prefs.json"
             path.write_text('{"autoRestart": true}', encoding="utf-8")
@@ -322,10 +324,12 @@ class TestCloseToTray(unittest.TestCase):
                 "{ var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None); "
                 "new Thread(() => { Thread.Sleep(ms); file.Dispose(); }).Start(); } }'; "
                 f"[Other]::Holds('{path}', 1000); $prefs = Read-TrayPrefs '{path}'; "
+                "Write-Output ('' + $prefs.unreadable + ' ' + $prefs.autoRestart); "
+                f"$other = [System.IO.File]::Open('{path}', 'Open', 'ReadWrite', 'Read'); $prefs = Read-TrayPrefs '{path}'; $other.Dispose(); "
                 "Write-Output ('' + $prefs.unreadable + ' ' + $prefs.autoRestart)"
             )
             done = _run_ps(["-Command", probe])
-        self.assertEqual(done.stdout.split(), ["False", "True"], done.stderr)
+        self.assertEqual(done.stdout.splitlines(), ["False True", "False True"], done.stderr)
 
     def test_unknown_options_and_stray_words_are_errors(self) -> None:
         # -PolicyTest keeps this harmless even for a script that would ignore the rest.

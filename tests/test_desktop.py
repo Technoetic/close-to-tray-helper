@@ -74,8 +74,8 @@ def desktop_case(method):
     """Collects evidence when a case fails, and turns the known failures of CTT_EXPECT_FAIL around.
 
     unittest.expectedFailure is not used because it would also accept a test that could not create its situation.
-    A case that could not create its situation (another program was in the way, or Windows lost a click) says nothing
-    about the helper, so it starts again, up to TRIES times. A case in which the helper did something wrong never gets a
+    A case that could not create its situation (another program was in the way) says nothing about the helper, so it
+    starts again, up to TRIES times. A case in which the helper did something wrong never gets a
     second try.
     """
     number = case_number(method.__name__)
@@ -156,17 +156,20 @@ class DesktopCase(unittest.TestCase):
             print("evidence is incomplete:", repr(error), flush=True)
 
     def click_got_lost(self) -> bool:
-        """True if the helper let the last click through and it still never came to the browser.
+        """True if another window came up at the place of the last click and took it.
 
-        Seen once in some hundred clicks on Windows 11. A click that the helper keeps is never taken for a lost one.
+        On the Windows 11 runner its terminal does that once in a few thousand clicks, milliseconds after desktop.click()
+        has looked, with a helper and without one. Every other click that does not reach the browser is a failure.
         """
         when, window = desktop.last_click
-        if self.browser is None or window in (None, self.tray.hwnd) or self.passed.last < when:
+        if self.browser is None or window in (None, self.tray.hwnd):
             return False
-        lost = not any(ms > when * 1000 - 50 and hwnd == str(window) for ms, _, _, hwnd in self.browser.events("press"))
-        if lost:
-            print("the helper let the click through, but the browser did not get it")
-        return lost
+        if any(ms > when * 1000 - 50 and hwnd == str(window) for ms, _, _, hwnd in self.browser.events("press")):
+            return False
+        others = [f"{hwnd} [{name}]" for at, hwnd, name in self.passed.heard if at >= when and hwnd != window]
+        if others:
+            print("the click went to another window that had just come up:", *others)
+        return bool(others)
 
     # Actions
 
@@ -769,7 +772,7 @@ class RepeatedClicks(DesktopCase):
                 rounds += 1
                 continue
             except (AssertionError, Inconclusive) as error:
-                # Another program was in the way, or Windows lost the click: does not count, but must stay rare.
+                # Another program was in the way: does not count, but must stay rare.
                 unclear = isinstance(error, Inconclusive) or self.click_got_lost()
                 print(f"{name} {number}: {'inconclusive: ' if unclear else ''}{error}")
                 if unclear:

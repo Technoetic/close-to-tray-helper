@@ -47,8 +47,9 @@ def helper_version(repo: Path = REPO_ROOT) -> str:
 
 
 def uncommitted_files(repo: Path) -> list[str]:
-    """The release files that differ from the last commit."""
-    lines = subprocess.check_output(["git", "-C", str(repo), "status", "--porcelain", "--", *RELEASE_FILES], text=True)
+    """The release files, and the program that builds the ZIP, if they differ from the last commit."""
+    files = (*RELEASE_FILES, "tools/build_release_zip.py")
+    lines = subprocess.check_output(["git", "-C", str(repo), "status", "--porcelain", "--", *files], text=True)
     return [line[3:] for line in lines.splitlines()]
 
 

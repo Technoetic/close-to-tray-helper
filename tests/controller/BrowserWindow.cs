@@ -17,6 +17,7 @@ namespace CloseToTrayHelper.Tests
         public const int ASK_BEFORE_CLOSE = 0x8003;   // wParam 1: stay open on WM_CLOSE, like a page that asks "Leave site?"
         public const int CLOSE_COUNT = 0x8004;     // answers how often WM_CLOSE came, plus one (0 = no answer)
         public const int DELAY_HIT_TESTS = 0x8005;   // wParam: ms before every answer to WM_NCHITTEST
+        public const int X_IS_EVERYWHERE = 0x8006;   // wParam 1: say "Close button" about every point of the window
 
         private delegate IntPtr WndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
 
@@ -74,6 +75,7 @@ namespace CloseToTrayHelper.Tests
             public int Closes;
             public int HitDelay;
             public bool Asks;
+            public bool IsAllX;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -188,6 +190,7 @@ namespace CloseToTrayHelper.Tests
                     return IntPtr.Zero;
                 case 0x0084:   // WM_NCHITTEST
                     if (state.HitDelay > 0) Thread.Sleep(state.HitDelay);
+                    if (state.IsAllX) return new IntPtr(20);   // HTCLOSE
                     break;
                 case 0x004A:   // WM_COPYDATA
                     NoteTaskbar(lParam);
@@ -205,6 +208,9 @@ namespace CloseToTrayHelper.Tests
                     return new IntPtr(state.Closes + 1);
                 case DELAY_HIT_TESTS:
                     state.HitDelay = wParam.ToInt32();
+                    return new IntPtr(1);
+                case X_IS_EVERYWHERE:
+                    state.IsAllX = wParam != IntPtr.Zero;
                     return new IntPtr(1);
             }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
