@@ -1,0 +1,206 @@
+"""Checks that the tests notice when the helper is broken.
+
+Every entry changes one place in a copy of the repository and names the tests that have to fail. A test suite that lets
+such a copy pass would also let the same mistake into a release. The entries under SAME_BEHAVIOUR rewrite code without
+changing what it does: there everything has to pass, which shows that the tests look at behaviour, not at wording.
+
+    python tests/broken_copies.py              all entries
+    python tests/broken_copies.py x- restart-  only entries whose name starts with one of these
+    python tests/broken_copies.py --part 2/3   every third entry, for running in several jobs
+"""
+from __future__ import annotations
+
+import concurrent.futures
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+import separate_desktop
+
+REPO = pathlib.Path(__file__).resolve().parents[1]
+TRAY = "close-to-tray.ps1"
+AT_ONCE = int(os.environ.get("BROKEN_COPIES_AT_ONCE", "3"))
+NO_RESULT = "no result for this case"
+
+TABLE = ["test_close_to_tray.TestCloseToTray.test_restart_policy_table_passes"]
+PREFS = ["test_close_to_tray.TestCloseToTray.test_restart_prefs_are_validated"]
+SETTINGS = ["test_close_to_tray.TestCloseToTray.test_every_setting_is_handed_over"]
+
+
+def cases(*names: str) -> list[str]:
+    return ["test_controller.TestController.test_" + name for name in names]
+
+
+X = "X_of_the_only_window_hides_it_and_the_icon_brings_it_back"
+RESTART = "Restart_closes_opens_again_and_goes_back_to_the_tray"
+AUTOMATIC = "Automatic_restart_needs_every_condition"
+
+# (name, file, text to replace, replacement, tests that must fail, what the user would notice)
+BROKEN = [
+    # The close button and the icon
+    ("x-not-swallowed", TRAY, "                        return new IntPtr(1);\n", "", cases(X),
+     "the X closes the browser although the helper hides it"),
+    ("x-swallowed-but-not-hidden", TRAY, "            ApplyHide(hwnd, _mode);\n            UpdateTooltip(true);\n", "            UpdateTooltip(true);\n",
+     cases(X), "the X does nothing at all"),
+    ("x-half-a-click", TRAY, "AddMilliseconds(2000)", "AddMilliseconds(-1)", cases(X), "the browser gets half of the click"),
+    ("x-corner-too-small", TRAY, "pt.X >= (winRect.Right - 160)", "pt.X >= (winRect.Right - 16)", cases(X), "the X closes the browser"),
+    ("x-any-click-counts", TRAY, "return answer.Value == NativeMethods.HTCLOSE;", "return true;",
+     TABLE + cases("Click_beside_the_X_is_let_through"), "clicks near the X hide the window"),
+    ("x-waits-for-a-busy-browser", TRAY, "HIT_TEST_MS = 40;", "HIT_TEST_MS = 4000;",
+     cases("Click_on_a_window_that_does_not_answer_is_let_through_quickly"), "the mouse stands still while the browser is busy"),
+    ("x-old-window-list", TRAY, "            if (_liveWindows != null)\n", "            if (_liveWindows != null && _trackedWindows == null)\n",
+     cases("With_two_windows_X_closes_one_and_hides_the_last", "Window_opened_a_moment_ago_counts"), "the last window closes the browser"),
+    ("icon-hides-instead-of-showing", TRAY,
+     "            if (_hidden.Count > 0)\n            {\n                ShowAllAsideWindows();\n",
+     "            if (_hidden.Count > 0)\n            {\n                HideAllAsideWindows();\n", cases(X), "a click on the icon never brings the window back"),
+    ("hook-loss-not-shown", TRAY, "if (failed && !_hookUnavailable) ShowBalloon(HOOK_WARNING);", "",
+     cases("Lost_mouse_hook_is_shown_and_tried_again"), "the X closes the browser without a warning"),
+    # Hiding, showing, ending
+    ("exit-does-nothing", TRAY, "_miExit.Click += (s, e) => RequestExit();", "_miExit.Click += (s, e) => { };",
+     cases("Exit_in_the_menu_gives_the_window_back_and_ends"), "the menu item Exit has no effect"),
+    ("exit-leaves-windows-hidden", TRAY, "                try { ApplyRestore(kv.Key, kv.Value, false); } catch { }\n", "",
+     cases("Exit_in_the_menu_gives_the_window_back_and_ends", "Stop_command_gives_the_window_back_and_ends"), "windows stay lost after the helper ended"),
+    ("sign-out-leaves-windows-hidden", TRAY, "            _sessionEnded = true;\n            RestoreAllOnExit();\n", "            _sessionEnded = true;\n",
+     cases("Windows_sign_out_gives_the_window_back"), "windows stay hidden when Windows ends"),
+    ("show-command-hides", TRAY,
+     "                case TrayIpcCommand.Show:\n                    ShowAllAsideWindows();\n",
+     "                case TrayIpcCommand.Show:\n                    HideAllAsideWindows();\n", cases("Commands_show_hide_and_toggle"), "-Show hides"),
+    ("restore-takes-the-wrong-way", TRAY,
+     "                || (entry != null && entry.AppliedMode == HideMode.HideWindow);\n",
+     "                || (entry != null && entry.AppliedMode != HideMode.HideWindow);\n",
+     cases(X), "the taskbar button does not return"),
+    ("maximized-window-shrinks", TRAY, "                    : NativeMethods.SW_SHOW);\n", "                    : NativeMethods.SW_RESTORE);\n",
+     cases("Hide_window_mode_keeps_a_maximized_window_maximized"), "a maximized window comes back small"),
+    ("no-mark-on-hidden-windows", TRAY, "                NativeMethods.SetProp(hwnd, HIDDEN_PROP, new IntPtr(1));\n", "",
+     cases("Window_hidden_by_a_helper_that_was_killed_is_found_again"), "after a crash of the helper the window is lost"),
+    ("explorer-restart-ignored", TRAY, "                _onTaskbarCreated();\n", "", cases("Explorer_restart_removes_the_button_again_at_once"),
+     "after Explorer restarts the button is back"),
+    ("waits-for-a-hung-browser", TRAY,
+     '        [DllImport("user32.dll")]\n        public static extern bool ShowWindowAsync(',
+     '        [DllImport("user32.dll", EntryPoint = "ShowWindow")]\n        public static extern bool ShowWindowAsync(',
+     cases("Hung_browser_does_not_block_the_helper"), "a hung browser takes the helper and the mouse with it"),
+    # Starting the browser
+    ("start-twice", TRAY, "if (_launchingAside || LaunchSettling())", "if (_launchingAside)",
+     cases("Icon_clicked_twice_starts_the_browser_once_and_shows_it"), "two clicks open two windows"),
+    ("start-failure-not-told", TRAY, "                    AddSignal(SIGNAL_BALLOON_START_FAILED);\n", "",
+     cases("Failed_start_is_told_and_can_be_tried_again"), "nothing happens and nobody says why"),
+    # Restarting the browser
+    ("restart-memory-reversed", TRAY, "i.SharedGB >= i.ThresholdGB;", "i.SharedGB <= i.ThresholdGB;", TABLE, "restarts when memory is low"),
+    ("restart-with-two-windows", TRAY, "if (i.WindowCount > 1) return", "if (i.WindowCount > 2) return",
+     TABLE + cases("Restart_is_refused_with_two_windows_or_a_running_tool"), "one of two windows does not come back"),
+    ("restart-idle-in-milliseconds", TRAY, "return (int)(unchecked(now - lastInput) / 1000);", "return (int)unchecked(now - lastInput);", TABLE,
+     "restarts while the user works"),
+    ("restart-idle-ignored", TRAY, "inputs.IdleSeconds = Outside.IdleSeconds();", "inputs.IdleSeconds = int.MaxValue;", cases(AUTOMATIC),
+     "restarts while the user works"),
+    ("restart-full-screen-ignored", TRAY, "inputs.FullScreenBusy = Outside.FullScreen();", "inputs.FullScreenBusy = false;", cases(AUTOMATIC),
+     "restarts during a presentation"),
+    ("restart-sound-ignored", TRAY, "inputs.Audio = sample.ForGroup(pids, NativeMethods.ProcessStartUtc, Stopwatch.GetTimestamp());",
+     "inputs.Audio = AudioState.Silent;", cases(AUTOMATIC), "restarts in the middle of a call"),
+    ("restart-gigabytes-wrong", TRAY, "bytes / (1024.0 * 1024.0 * 1024.0)", "bytes / (1024.0 * 1024.0)", TABLE,
+     "restarts with hardly any memory in use"),
+    ("restart-tool-ignored", TRAY, "                else if (kind == KIND_CLI) cli = true;\n", "",
+     cases("Restart_is_refused_with_two_windows_or_a_running_tool"), "breaks off the work of the command line tool"),
+    ("restart-never-opens-again", TRAY, "                    using (Outside.Start(psi)) { }\n                }\n                catch\n                {\n                    Interlocked.Exchange(ref _relaunchedTicks, 0);\n",
+     "                }\n                catch\n                {\n                    Interlocked.Exchange(ref _relaunchedTicks, 0);\n",
+     cases(RESTART), "the browser is gone"),
+    ("restart-end-misread", TRAY, "(uint)ms) == NativeMethods.WAIT_OBJECT_0;", "(uint)ms) != NativeMethods.WAIT_OBJECT_0;", cases(RESTART),
+     "the window does not go back to the tray and a wrong warning appears"),
+    ("restart-stays-on-screen", TRAY, "rehide ? startTicks + TimeSpan.FromMilliseconds(REHIDE_GRACE_MS).Ticks : 0", "0", cases(RESTART),
+     "the window pops up after an automatic restart"),
+    ("restart-loses-the-profile", TRAY, "RelaunchOptions.Build(NativeMethods.ProcessArguments(mainPid))", "RelaunchOptions.Build(null)", cases(RESTART),
+     "the browser comes back with another profile"),
+    ("restart-exit-leaves-it-closed", TRAY, "            if (_restartCritical)\n            {\n                // The browser is closed",
+     "            if (_restartCritical && _cleanedUp)\n            {\n                // The browser is closed",
+     cases("Exit_during_a_restart_waits_until_the_browser_is_back"), "ending the helper leaves the browser closed"),
+    ("restart-hides-after-exit", TRAY, "bool rehide = rehideAfter && !_showAfterRestart;", "bool rehide = rehideAfter;",
+     cases("Exit_during_a_restart_waits_until_the_browser_is_back"), "nobody is left to bring the window back"),
+    ("restart-does-not-wait-for-a-window", TRAY, "                        if (recovery.Confirmed)\n", "                        if (recovery != null)\n",
+     cases("Restarted_browser_without_a_window_is_told_and_not_started_twice"), "a failed restart is reported as done"),
+    # Settings
+    ("setting-automatic-on-by-default", TRAY, "        autoRestart = $false\n", "        autoRestart = $true\n", PREFS, "new users get automatic restarts without asking"),
+    ("setting-saved-off-ignored", TRAY, "    $settings.AutoRestart = $Prefs.autoRestart\n", "    $settings.AutoRestart = $true\n", SETTINGS,
+     "restarts although it was turned off"),
+    ("setting-off-ignored-inside", TRAY, "            _autoRestart = settings.AutoRestart;\n", "            _autoRestart = true;\n",
+     cases("Automatic_restart_stays_off_when_it_is_off"), "restarts although it was turned off"),
+    ("setting-swapped", TRAY, "            _restartIdleMinutes = Math.Max(1, settings.RestartIdleMinutes);\n",
+     "            _restartIdleMinutes = Math.Max(1, settings.RestartCliQuietMinutes);\n", cases("Every_setting_reaches_the_helper_and_the_file"),
+     "waits for the wrong number of minutes"),
+    ("setting-save-failure-not-told", TRAY, "                if (tell) ShowBalloon(BALLOON_SAVE_FAILED);\n", "",
+     cases("Setting_that_cannot_be_saved_is_told"), "a choice is lost without a word"),
+]
+
+SAME_BEHAVIOUR = [
+    ("same-operands-swapped", TRAY, "_miCloseToTray.Checked = _closeToTray && _closeInterceptor.IsHookActive;",
+     "_miCloseToTray.Checked = _closeInterceptor.IsHookActive && _closeToTray;", ["test_controller", "test_close_to_tray"], ""),
+    ("same-extra-variable", TRAY, "            var copy = new HashSet<int>(pids);", "            var group = pids;\n            var copy = new HashSet<int>(group);",
+     ["test_controller", "test_close_to_tray"], ""),
+]
+
+
+def run(entry: tuple) -> tuple[str, bool, str, float]:
+    name, file, old, new, tests, effect = entry
+    broken = entry in BROKEN
+    started = time.monotonic()
+    with separate_desktop.scratch_folder() as folder:
+        copy = folder / "copy"
+        shutil.copytree(REPO, copy, ignore=shutil.ignore_patterns(".git", "docs", "dist", "__pycache__"))
+        path = copy / file
+        raw = path.read_bytes()
+        crlf = b"\r\n" in raw
+        text = raw.decode("utf-8").replace("\r\n", "\n")
+        if text.count(old) != 1:
+            return name, False, f"out of date: the text to replace occurs {text.count(old)} times in {file}", 0
+        text = text.replace(old, new)
+        path.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode("utf-8"))
+        env = dict(os.environ, CTT_GROUPS="1" if broken else "3", PYTHONDONTWRITEBYTECODE="1", TEMP=str(folder), TMP=str(folder))
+        env.pop("CTT_SCRIPT", None)
+        ok, notes = True, []
+        # One test at a time: each of them has to notice the broken copy.
+        for test in tests:
+            selected = test.rsplit("test_controller.TestController.test_", 1)
+            env["CTT_CASES"] = selected[1] if len(selected) == 2 else ""
+            done = subprocess.run([sys.executable, "-m", "unittest", test], cwd=copy / "tests", env=env,
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+            output = done.stdout + done.stderr
+            failed = re.findall(r"^FAIL: (\S+)", output, re.M)
+            errors = re.findall(r"^ERROR: (\S+)", output, re.M)
+            reasons = re.findall(r"^AssertionError: (?:False is not true : )?(.+)", output, re.M)
+            if not broken:
+                ok = ok and done.returncode == 0
+                notes.append(f"{test}: " + ("passed" if done.returncode == 0 else "FAILED\n" + output[-2500:]))
+            elif errors or NO_RESULT in output:
+                ok = False
+                notes.append(f"{test}: did not run to the end, so it proves nothing\n{output[-1500:]}")
+            elif failed:
+                notes.append(f"{test.rsplit('.', 1)[1]}: {reasons[0][:160] if reasons else 'failed'}")
+            else:
+                ok = False
+                notes.append(f"NOT NOTICED by {test} ({effect})")
+    return name, ok, "\n      ".join(notes), time.monotonic() - started
+
+
+def main(arguments: list[str]) -> int:
+    entries = BROKEN + SAME_BEHAVIOUR
+    if "--part" in arguments:
+        at = arguments.index("--part")
+        part, parts = map(int, arguments[at + 1].split("/"))
+        del arguments[at:at + 2]
+        entries = entries[part - 1::parts]
+    if arguments:
+        entries = [entry for entry in entries if entry[0].startswith(tuple(arguments))]
+    bad = 0
+    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+        for name, ok, note, seconds in pool.map(run, entries):
+            bad += not ok
+            print(f"{'ok  ' if ok else 'BAD '} {name} ({seconds:.0f} s)\n      {note}", flush=True)
+    print(f"{len(entries) - bad} of {len(entries)} as expected")
+    return 1 if bad or not entries else 0
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.exit(main(sys.argv[1:]))
