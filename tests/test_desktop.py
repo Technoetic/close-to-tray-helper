@@ -577,9 +577,11 @@ class DesktopTests(DesktopCase):
         wait_for(lambda: len(self.browser.events("start")) == 2, 30, "the browser is started again")
         self.assertIn("--restore-last-session", self.browser.events("start")[1][3])
         self.assertEqual(self.browser.events("exit")[0][1], self.browser.events("start")[0][1])
-        again, = wait_for(self.browser.windows, 20, "the browser opens its window again")
-        self.assertNotEqual((again, self.browser.events("window")[1][1]), (window, self.browser.events("window")[0][1]))
-        self.wait_in_tray(again, timeout=15)
+        wait_for(lambda: len(self.browser.events("window")) == 2, 20, "the browser opens its window again")
+        before, after = self.browser.events("window")
+        self.assertNotEqual(before[1], after[1], "the window belongs to the same process as before")
+        self.assertEqual((int(before[3]), self.browser.windows()), (window, [int(after[3])]))
+        self.wait_in_tray(int(after[3]), timeout=15)
         self.assertEqual(len(self.browser.events("start")), 2)
 
     @desktop_case
