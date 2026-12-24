@@ -240,6 +240,8 @@ python tests/broken_copies.py
 
 실제 Aside와 함께 써 본 것은 Windows 11뿐입니다. Windows 10 PC에서 써 봤다는 보고는 아직 없습니다. 작업 표시줄이 같은 Windows Server 2022에서는 통과합니다. [무엇을 어떻게 시험했나](docs/VISUAL-GUIDE.md#무엇을-시험했나)
 
+고치고 싶은 것이 있으면 [CONTRIBUTING.md](CONTRIBUTING.md)(영어)를 보세요. 릴리스를 내는 순서도 거기 있습니다.
+
 ## 바뀐 점
 
 - **[v0.5.0](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.5.0)** · 2026-12-24

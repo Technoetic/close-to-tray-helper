@@ -1,0 +1,31 @@
+name: Something does not work / 문제 알리기
+description: The helper, the installer or the skill does something else than the README says. / README와 다르게 동작합니다.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English and Korean are both fine. 영어와 한국어 모두 괜찮습니다.
+        Is it a security problem? Please [report it privately](https://github.com/Technoetic/close-to-tray-helper/security/advisories/new). 보안 문제라면 비공개로 알려 주세요.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What did you do, and what happened? / 무엇을 했고 어떻게 됐나요?
+      description: Messages of the installer or the tray icon help, word for word. / 설치기나 트레이 아이콘의 안내가 있으면 그대로 적어 주세요.
+    validations:
+      required: true
+  - type: input
+    id: helper
+    attributes:
+      label: Version of the helper / 도우미 판 번호
+      description: The last item of the tray menu. / 트레이 메뉴의 마지막 항목에 있습니다.
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Version of Windows / Windows 버전
+      description: Press Win+R and run winver. / Win+R을 누르고 winver를 실행하면 나옵니다.
+  - type: input
+    id: browser
+    attributes:
+      label: Version of Aside / Aside 버전

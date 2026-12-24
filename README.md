@@ -240,6 +240,8 @@ The first line runs the real controller against real windows on a separate, invi
 
 Aside itself was tried on Windows 11 only. Nobody has reported a test on a Windows 10 PC yet; Windows Server 2022, which has the same taskbar, passes. [What was tested and how](docs/HOW-IT-WORKS.md#what-was-tested)
 
+Would you like to change something? [CONTRIBUTING.md](CONTRIBUTING.md) says how, and how a release is made.
+
 ## Changes
 
 - **[v0.5.0](https://github.com/Technoetic/close-to-tray-helper/releases/tag/v0.5.0)** · 2026-12-24

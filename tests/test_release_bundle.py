@@ -55,6 +55,7 @@ class TestReleaseBundle(unittest.TestCase):
         for name in ("README.md", "README.ko.md"):
             text = (REPO / name).read_text(encoding="utf-8")
             self.assertEqual(set(re.findall(r"close-to-tray-helper-(\d+\.\d+\.\d+)-windows\.zip", text)), {VERSION}, name)
+            self.assertEqual(re.findall(r"gh release verify(?:-asset)? v(\d+\.\d+\.\d+)", text), [VERSION] * 2, name)
             self.assertRegex(text, rf"releases/tag/v{re.escape(VERSION)}\)", f"{name} has no change log entry")
         self.assertIn(f"`v{minor}.x`", (REPO / "SECURITY.md").read_text(encoding="utf-8"))
 

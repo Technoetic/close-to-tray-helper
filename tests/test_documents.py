@@ -13,7 +13,7 @@ TRAY = "close-to-tray.ps1"
 UNINSTALL = "uninstall.ps1"
 RUNNER = ".agents/skills/aside-repl/scripts/run_repl.py"
 READMES = {"en": "README.md", "ko": "README.ko.md"}
-DOCUMENTS = ("README.md", "README.ko.md", "SECURITY.md", "docs/HOW-IT-WORKS.md", "docs/VISUAL-GUIDE.md",
+DOCUMENTS = ("README.md", "README.ko.md", "SECURITY.md", "CONTRIBUTING.md", "docs/HOW-IT-WORKS.md", "docs/VISUAL-GUIDE.md",
              ".agents/skills/aside-repl/SKILL.md")
 
 SECOND, MINUTE, HOUR = 1000, 60000, 3600000

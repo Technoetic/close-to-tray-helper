@@ -52,10 +52,10 @@ def uncommitted_files(repo: Path) -> list[str]:
 
 
 def online_links(text: str, version: str) -> str:
-    """The ZIP has no docs folder, so its documents point to the files of the same version on GitHub."""
+    """Files that are not in the ZIP: its documents point to the same version on GitHub."""
     text = re.sub(r'((?:src|srcset)=")(docs/)', rf"\1https://raw.githubusercontent.com/{PROJECT}/v{version}/\2", text)
     text = re.sub(r"(!\[[^\]]*\]\()(docs/)", rf"\1https://raw.githubusercontent.com/{PROJECT}/v{version}/\2", text)
-    return re.sub(r"(\]\()((?:docs|tests|tools)/)", rf"\1https://github.com/{PROJECT}/blob/v{version}/\2", text)
+    return re.sub(r"(\]\()((?:docs|tests|tools)/|CONTRIBUTING\.md)", rf"\1https://github.com/{PROJECT}/blob/v{version}/\2", text)
 
 
 def resolve_source_date_epoch(repo: Path) -> int:
