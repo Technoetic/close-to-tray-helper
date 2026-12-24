@@ -78,6 +78,7 @@ NO_EXIT = "Browser_that_did_not_end_is_not_restarted_automatically_again"
 RENAMED = "Browser_is_known_although_its_file_was_renamed"
 UNREADABLE = "Settings_that_cannot_be_read_are_told_and_kept"
 TITLE = "Taskbar_button_is_removed_again_for_a_new_title_and_now_and_then"
+LEFT_ALONE = "Window_minimized_right_after_it_was_opened_keeps_its_button_for_a_moment"
 MENU = "Menu_offers_only_what_is_possible"
 
 # (name, file, text to replace, replacement, tests that must fail, what the user would notice)
@@ -124,6 +125,10 @@ BROKEN = [
     ("x-of-a-scaled-screen-not-found", TRAY, "                uint dpi = Outside.WindowDpi(hwnd);\n                int topBandBottom",
      "                uint dpi = 96;\n                int topBandBottom", cases("X_far_from_the_corner_counts_on_a_scaled_screen"),
      "a busy browser on a screen with 250 % scaling loses its window"),
+    ("x-of-another-frame", TRAY, "return Frame == FrameOf(hwnd) && Dpi == Outside.WindowDpi(hwnd);", "return Dpi == Outside.WindowDpi(hwnd);",
+     cases("Place_of_the_X_counts_only_for_the_same_frame_and_scaling"), "in full screen a click on the page hides the browser"),
+    ("x-of-another-scaling", TRAY, "return Frame == FrameOf(hwnd) && Dpi == Outside.WindowDpi(hwnd);", "return Frame == FrameOf(hwnd);",
+     cases("Place_of_the_X_counts_only_for_the_same_frame_and_scaling"), "after a move to another screen a click beside the X hides the browser"),
     ("x-blurred-coordinates", TRAY, "    [CloseToTrayHelper.NativeMethods]::TryEnablePerMonitorDpi()\n", "",
      script("program_starts_from_its_launcher_and_ends"), "the X closes the browser on a second screen with another scaling"),
     ("hook-loss-not-shown", TRAY, "if (failed && !_hookUnavailable) ShowBalloon(HOOK_WARNING);", "",
@@ -163,6 +168,10 @@ BROKEN = [
      cases(TITLE), "the taskbar button returns when the page changes its title"),
     ("button-back-after-a-while", TRAY, "\n                                || (now - entry.LastEnforced).TotalMilliseconds >= 1500)", ")", cases(TITLE),
      "a taskbar button that Windows brings back stays"),
+    ("window-opened-not-left-alone", TRAY, "            _suppressHideUntil = NativeMethods.AwakeTime().AddMilliseconds(1500);\n", "",
+     cases(LEFT_ALONE), "a window that was opened loses its taskbar button at the first click on minimize"),
+    ("window-opened-left-alone-in-vain", TRAY, "                    if (now >= _suppressHideUntil && iconic)\n", "                    if (iconic)\n",
+     cases(LEFT_ALONE), "a window that was opened loses its taskbar button at the first click on minimize"),
     ("window-brought-back-hides-again", TRAY, "                        entry.Settled = true;\n", "", cases("Window_the_user_brings_back_stays_open"),
      "a window that the user opens from the taskbar disappears again"),
     ("processes-opened-on-every-pass", TRAY,
@@ -173,6 +182,9 @@ BROKEN = [
      cases(RENAMED), "after an update of the browser the icon starts a second one"),
     ("browser-mistaken-by-its-number", TRAY, "if (NativeMethods.ProcessStartUtc(known.Key) == known.Value.Started) ", "", cases(RENAMED),
      "takes another program for the browser"),
+    ("browser-remembered-on-a-share", TRAY, "if (string.IsNullOrEmpty(path) || IsUncPath(path) || !File.Exists(path)) continue;",
+     "if (string.IsNullOrEmpty(path) || !File.Exists(path)) continue;", cases("Browser_on_a_network_share_is_not_remembered"),
+     "the helper starts a program that somebody else can replace"),
     ("browser-list-only-grows", TRAY, "            KeepOnly(seen, _browsers);\n", "", cases("Browser_processes_that_ended_are_forgotten"),
      "the helper needs more memory from week to week"),
     ("explorer-restart-ignored", TRAY, "                _onTaskbarCreated();\n", "", cases("Explorer_restart_removes_the_button_again_at_once"),
@@ -320,8 +332,12 @@ BROKEN = [
      "if ($NoCloseToTray) { $prefs.closeToTray = $false }", KEPT, "the X hides again after the next start"),
     ("option-close-not-kept", TRAY, "if ($CloseToTray) { $prefs.closeToTray = $true; $changed = $true }",
      "if ($CloseToTray) { $prefs.closeToTray = $true }", KEPT, "the X closes the browser again after the next start"),
-    ("option-language-not-kept", TRAY, "if ($Language) { $prefs.language = $Language; $changed = $true }",
-     "if ($Language) { $prefs.language = $Language }", KEPT, "the menu is in the other language after the next start"),
+    ("option-language-not-kept", TRAY, "if ($Language) { $prefs.language = $Language.ToLowerInvariant(); $changed = $true }",
+     "if ($Language) { $prefs.language = $Language.ToLowerInvariant() }", KEPT, "the menu is in the other language after the next start"),
+    ("option-language-in-capitals", TRAY, "$prefs.language = $Language.ToLowerInvariant()", "$prefs.language = $Language", KEPT,
+     "-Language EN has no effect, and nobody says so"),
+    ("setting-language-in-capitals", TRAY, "($obj.language -in 'auto', 'ko', 'en')", "($obj.language -cin 'auto', 'ko', 'en')", SETTINGS,
+     "KO in the settings file has no effect"),
     # Installer and uninstaller
     ("install-overwrites-edited-file", INSTALL, "            if ($before -notin $known) {\n", "            if ($false) {\n",
      install("edited_app_file_blocks_the_entire_upgrade", "foreign_skill_in_an_explicit_directory_blocks_before_anything_is_changed"),
@@ -385,6 +401,8 @@ BROKEN = [
      install("errors_that_only_the_user_can_solve_say_what_to_do"), "an error names a problem and no way out"),
     ("uninstall-error-names-no-file", UNINSTALL, "            return Invoke-FileOperation 'read' $Path {\n", "            return & {\n",
      install("error_names_a_file_that_is_locked"), "nobody knows which file another program has locked"),
+    ("uninstall-silent-about-old-files", UNINSTALL, "if ($old.Name -like 'app-backup-*') {", "if ($false) {",
+     install("missing_manifest_is_reported_and_repaired"), "a folder with old files stays, and nobody says so"),
     ("uninstall-leaves-copies-of-the-settings", UNINSTALL, '        foreach ($file in $prefsFile, "$prefsFile.new", "$prefsFile.bad") {\n',
      "        foreach ($file in $prefsFile) {\n", install("uninstall_keeps_the_settings_when_asked"), "files and a folder stay behind"),
     ("release-with-a-stray-file", RELEASE, '    "SECURITY.md",\n', '    "SECURITY.md",\n    "tests/broken_copies.py",\n',

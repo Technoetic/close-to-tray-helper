@@ -202,7 +202,8 @@ namespace CloseToTrayHelper.Tests
         public int CloseRequests { get { return Ask(BrowserWindow.CLOSE_COUNT, 0) - 1; } }
         public void AskBeforeClose(bool on) { Ask(BrowserWindow.ASK_BEFORE_CLOSE, on ? 1 : 0); }
         public void DelayHitTests(int ms) { Ask(BrowserWindow.DELAY_HIT_TESTS, ms); }
-        public void XIsEverywhere(bool on) { Ask(BrowserWindow.X_IS_EVERYWHERE, on ? 1 : 0); }
+        public void XIsEverywhere(bool on) { Ask(BrowserWindow.WHERE_THE_X_IS, on ? 1 : 0); }
+        public void XIsNowhere(bool on) { Ask(BrowserWindow.WHERE_THE_X_IS, on ? 2 : 0); }
         public void Block(int ms) { NativeMethods.PostMessage(Handle, BrowserWindow.BLOCK, new IntPtr(ms), IntPtr.Zero); }
         public void Destroy() { if (Exists) Ask(BrowserWindow.DESTROY, 0); }
         public void Close() { NativeMethods.PostMessage(Handle, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero); }
@@ -847,6 +848,29 @@ namespace CloseToTrayHelper.Tests
             }
         }
 
+        public static void Window_minimized_right_after_it_was_opened_keeps_its_button_for_a_moment()
+        {
+            using (var s = new Scene())
+            {
+                var w = s.OpenAndStart();
+                s.Helper.Command(TrayIpcCommand.Hide);
+                Check.Until(() => w.ButtonHidden && s.Helper.Note(w, e => e.Settled), "hidden");
+                DateTime before = NativeMethods.AwakeTime();
+                s.Helper.ClickIcon();
+                Check.Until(() => w.Open && World.ButtonPutBack(w.Handle), "open again");
+                var until = (DateTime)s.Helper.Get("_suppressHideUntil");
+                Check.That((until - before).TotalMilliseconds >= 1500, "a window that was opened is left alone for 1.5 seconds");
+                Native.ShowWindow(w.Handle, NativeMethods.SW_MINIMIZE);
+                while (NativeMethods.AwakeTime() < until)
+                {
+                    bool gone = w.ButtonHidden;
+                    Check.That(!gone || NativeMethods.AwakeTime() >= until, "its taskbar button stays until then");
+                    Thread.Sleep(10);
+                }
+                Check.Until(() => w.ButtonHidden, "hidden when that time is over");
+            }
+        }
+
         // Windows can put the button back, for example when a page changes its title.
         public static void Taskbar_button_is_removed_again_for_a_new_title_and_now_and_then()
         {
@@ -1108,6 +1132,32 @@ namespace CloseToTrayHelper.Tests
                 Check.That(!s.Helper.Click(w, far), "at 100 % nothing so far from the corner is an X");
                 Outside.WindowDpi = h => 240;
                 Check.That(s.Helper.Click(w, far), HIDES_ON_X + " at 250 %");
+            }
+        }
+
+        // What was read from the window belongs to its frame and scaling. In full screen a page is in that corner.
+        public static void Place_of_the_X_counts_only_for_the_same_frame_and_scaling()
+        {
+            using (var s = new Scene())
+            {
+                var w = s.OpenAndStart();
+                w.AskBeforeClose(true);
+                Check.Until(() => s.Helper.KnowsX(w), "the place of the X is known");
+                s.Helper.StopTimer();   // nothing is read again from here on
+                POINT x = w.X();
+                w.XIsNowhere(true);     // what the window answers from here on
+
+                uint dpi = NativeMethods.WindowDpi(w.Handle);
+                Outside.WindowDpi = h => 2 * dpi;
+                Check.That(!s.Helper.Click(w, x), "a place that was read at another scaling does not count");
+                Outside.WindowDpi = NativeMethods.WindowDpi;
+
+                IntPtr style = Native.GetWindowLongPtrW(w.Handle, -16);
+                Native.SetWindowLongPtrW(w.Handle, -16, new IntPtr(style.ToInt64() & ~0x00C40000L));   // no title bar, no border
+                Check.That(!s.Helper.Click(w, x), "a window without its frame has no X there");
+                Native.SetWindowLongPtrW(w.Handle, -16, style);
+
+                Check.That(s.Helper.Click(w, x), "the place still counts for the window as it was");
             }
         }
 
@@ -1536,6 +1586,23 @@ namespace CloseToTrayHelper.Tests
                 Check.Until(() => File.Exists(s.Settings.PrefsPath) && s.Prefs.IndexOf(kept, StringComparison.OrdinalIgnoreCase) >= 0,
                     "the place of the running browser is remembered");
                 Check.That(s.Helper.On(() => ((NotifyIcon)s.Helper.Get("_tray")).Icon == s.Helper.Get("_ownedIcon")), "the icon becomes the browser's");
+            }
+        }
+
+        // The helper starts the browser for the user, so it must not remember a place that somebody else can change.
+        public static void Browser_on_a_network_share_is_not_remembered()
+        {
+            using (var s = new Scene())
+            {
+                string share = @"\\.\" + Scene.PowerShell;   // begins like the name of a share, and the file exists on every PC
+                Check.That(File.Exists(share), "the file is found by this name");
+                var browser = s.StartBrowser("", "");
+                s.WindowOf(browser);
+                s.Start();
+                Check.Until(() => (string)s.Helper.Get("_asideExe") != "", "the place of the running browser is remembered");
+                s.Helper.Note(browser.Id, b => b.Path = share);
+                s.Helper.Set("_asideExe", "");
+                Check.Stays(() => (string)s.Helper.Get("_asideExe") == "", "a place on a share is not remembered", 1500);
             }
         }
 

@@ -6,7 +6,7 @@ Issues and pull requests are welcome, in English or Korean. **한국어로 써�
 
 - The helper is one file, [`close-to-tray.ps1`](close-to-tray.ps1). Its PowerShell part handles options and settings, its C# part does the work. Windows PowerShell 5.1 compiles the C# at every start, so only C# 5 is available. The file is plain ASCII; Korean text is written as `\uXXXX`.
 - [How it works](docs/HOW-IT-WORKS.md) describes what the helper is meant to do. If you change a number, an option or a menu text, the tests name the document that still has the old one.
-- Every behaviour has a test that fails without it. When you add one, add a line to [`tests/broken_copies.py`](tests/broken_copies.py) that breaks it.
+- A change of behaviour needs a test that fails without it, and a line in [`tests/broken_copies.py`](tests/broken_copies.py) that breaks it.
 - The tests in [`tests/desktop`](tests/desktop/) move the mouse, change the clock and restart Explorer. Leave them to GitHub Actions, or use a virtual machine.
 
 ```powershell

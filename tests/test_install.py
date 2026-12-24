@@ -1083,7 +1083,7 @@ class TestBundleInstall(unittest.TestCase):
         self.assertRegex(backup.name, r"^app-backup-\d{8}-\d{6}$")
         self.assertEqual({f.name: f.read_bytes() for f in backup.iterdir()},
                          {n: before[(self.app / n).relative_to(self.profile).as_posix()] for n in APP_FILES})
-        self.uninstall("-StartupDir", self.startup)
+        self.assertIn(backup.name, self.uninstall("-StartupDir", self.startup).stdout)
         self.assertEqual([f.name for f in self.app.iterdir()], ["my notes.txt"])
         self.assertTrue(backup.exists())
 

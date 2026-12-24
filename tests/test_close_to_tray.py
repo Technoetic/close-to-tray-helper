@@ -190,7 +190,8 @@ class TestCloseToTray(unittest.TestCase):
             # A file that nobody can read is left for the user to correct. The option applies to this start.
             broken = '{"mode": "DeleteTab", "closeToTray": false,'
             prefs.write_text(broken, encoding="utf-8")
-            self.assertEqual(self_test("-Mode", "HideWindow")["mode"], "HideWindow")
+            answer = self_test("-Mode", "HideWindow", "-Language", "EN")
+            self.assertEqual((answer["mode"], answer["language"]), ("HideWindow", "en"))
             self.assertEqual(prefs.read_text(encoding="utf-8"), broken)
 
     def test_restart_policy_table_passes(self) -> None:
@@ -259,7 +260,7 @@ class TestCloseToTray(unittest.TestCase):
         # -PolicyTest prints the object that the resident helper starts with. Every value here differs from the default.
         body = {
             "mode": "HideWindow", "autoStartAside": True, "closeToTray": False, "autoRestart": True, "restartAtGB": 6.5,
-            "restartAfterHours": 24, "restartIdleMinutes": 7, "restartCliQuietMinutes": 21, "language": "ko",
+            "restartAfterHours": 24, "restartIdleMinutes": 7, "restartCliQuietMinutes": 21, "language": "KO",
             "asideExe": "C:\\kept\\Aside.exe", "welcomeShown": True,
         }
         wrong_kind = {"mode": ["HideWindow"], "autoStartAside": "false", "closeToTray": "false", "restartAtGB": 6.5}

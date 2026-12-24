@@ -129,4 +129,4 @@ It uses about 45 MB of memory (private working set, the *Memory* column of Task 
 
 **Only on a PC with a sound device:** whether real sound is noticed. That worked on one Windows 11 PC. GitHub's machines have no such device, so there this test ends early.
 
-**Not tested:** a real Windows 10 PC, Aside's behaviour with every page prompt, more than one monitor with different scaling, and remote desktop sessions.
+**Not tested:** a real Windows 10 PC, Aside's behaviour with every page prompt, more than one monitor with different scaling, remote desktop sessions, and a tap on × with a finger or a pen.

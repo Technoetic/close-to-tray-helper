@@ -263,8 +263,8 @@ function Read-TrayPrefs([string]$Path) {
             if ($names -contains 'restartCliQuietMinutes') {
                 $prefs.restartCliQuietMinutes = [int](ConvertTo-PrefNumber $obj.restartCliQuietMinutes 1 1440 15 $false)
             }
-            if (($names -contains 'language') -and ($obj.language -is [string]) -and ($obj.language -cin 'auto', 'ko', 'en')) {
-                $prefs.language = [string]$obj.language
+            if (($names -contains 'language') -and ($obj.language -is [string]) -and ($obj.language -in 'auto', 'ko', 'en')) {
+                $prefs.language = ([string]$obj.language).ToLowerInvariant()
             }
             if (($names -contains 'asideExe') -and ($obj.asideExe -is [string]) -and ($obj.asideExe -match '^[A-Za-z]:\\[^<>"|?*]+\.exe$')) {
                 $prefs.asideExe = [string]$obj.asideExe
@@ -309,7 +309,7 @@ function Get-RunPrefs {
     if ($Mode) { $prefs.mode = $Mode; $changed = $true }
     if ($CloseToTray) { $prefs.closeToTray = $true; $changed = $true }
     if ($NoCloseToTray) { $prefs.closeToTray = $false; $changed = $true }
-    if ($Language) { $prefs.language = $Language; $changed = $true }
+    if ($Language) { $prefs.language = $Language.ToLowerInvariant(); $changed = $true }
     if ($AsideExe -and $ResolvedAsideExe) {
         $full = [IO.Path]::GetFullPath($ResolvedAsideExe)
         if ($prefs.asideExe -ne $full) { $prefs.asideExe = $full; $changed = $true }

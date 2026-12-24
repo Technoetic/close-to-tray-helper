@@ -549,6 +549,9 @@ try {
         if (Test-Path -LiteralPath $parentRoot -PathType Container) {
             $rem = @(Get-ChildItem -LiteralPath $parentRoot -Force)
             if ($rem.Count -eq 0) { $null = Remove-EmptyDir $parentRoot }
+            foreach ($old in $rem) {
+                if ($old.Name -like 'app-backup-*') { Write-Host "Left the old files that install.cmd -Repair moved aside: $($old.FullName)" }
+            }
         }
     }
 

@@ -12,9 +12,9 @@
 - **You decide when the browser ends.** `Alt+F4` closes it as always. With two or more windows, × closes only the one you clicked. When the helper exits, every hidden window is back on the taskbar.
 - **It does not restart your browser** unless you switch that on. (Until v0.4.1 this was on by default; see [Memory restart](#memory-restart).)
 - **Nothing leaves your PC.** No network access, no keyboard hook, no record of clicks, nothing added to the browser. The helper is one PowerShell script that you can read.
-- **English and Korean**, following the language of Windows.
+- **Menu and messages in English and Korean**, following the language of Windows. The installer speaks English.
 
-**Do you need it?** Yes, if you use the `aside` command line tool, or let an AI agent use it, and tend to close the browser window: in our tests with Aside 1.0 the browser ended with its last window, and with it everything `aside` was doing. No, if you only minimize the window, or if `aside` still answers after you have closed the last one.
+**Do you need it?** Yes, if you use the `aside` command line tool, or let an AI agent use it, and tend to close the browser window: in our tests with Aside 1.0 the browser ended with its last window, and with it everything `aside` was doing. We have not tried that with Aside 2.0. No, if you only minimize the window, or if `aside` still answers after you have closed the last one.
 
 This is an unofficial project. It is not made, supported or endorsed by the makers of Aside.
 
@@ -65,7 +65,7 @@ cmd /k ""%LOCALAPPDATA%\CloseToTrayHelper\app\uninstall.cmd" -KeepPrefs"
 | `-SkillsDir <folder>` | Install the skill into this folder instead. Several folders go into one pair of quotation marks: `-SkillsDir "C:\a,C:\b"`. |
 | `-AppDir <folder>` | Install the helper somewhere else than `%LOCALAPPDATA%\CloseToTrayHelper\app`. The settings are still in `%LOCALAPPDATA%\CloseToTrayHelper\prefs.json`, and the uninstaller of such a copy leaves that file. |
 | `-Restart` | End the running helper and start the new one. If none is running, start it. |
-| `-Repair` | For an installation whose list of files is missing or damaged. The old files move to a backup folder next to it, then everything is installed again. |
+| `-Repair` | For an installation whose list of files is missing or damaged. The old files move to a backup folder next to it, then everything is installed again. The uninstaller leaves that folder and tells you where it is. |
 
 | `uninstall.cmd` | |
 |---|---|
@@ -248,7 +248,7 @@ python tests/broken_copies.py
 
 The first line runs the real controller against real windows on a separate, invisible desktop, so it does not disturb a helper or browser you are using. The second breaks a copy of the helper, its installer and the skill's runner in more than 140 ways and checks that the tests notice each one. GitHub Actions runs the first on Windows Server 2022, Windows Server 2025 and Windows 11 (ARM64), and the second on Windows Server 2025. It also drives the helper with real mouse clicks on a real desktop, with a stand-in for the browser.
 
-Aside itself was tried on Windows 11 only. Nobody has reported a test on a Windows 10 PC yet; Windows Server 2022, which has the same taskbar, passes. [What was tested and how](docs/HOW-IT-WORKS.md#what-was-tested)
+With the real Aside 2.0 this version was only checked by reading: on one Windows 11 PC it found the close button in 8 of 8 tries, and nothing was clicked. Nobody has reported a test on a Windows 10 PC yet; Windows Server 2022, which has the same taskbar, passes. [What was tested and how](docs/HOW-IT-WORKS.md#what-was-tested)
 
 Would you like to change something? [CONTRIBUTING.md](CONTRIBUTING.md) says how, and how a release is made.
 
