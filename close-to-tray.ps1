@@ -2337,8 +2337,11 @@ namespace CloseToTrayHelper
             "\ube0c\ub77c\uc6b0\uc800\ub97c \uc2dc\uc791\ud558\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4. \ube0c\ub77c\uc6b0\uc800\ub97c \uc9c1\uc811 \uc5f4\uc5b4 \uc8fc\uc138\uc694.",
             "The browser could not be started. Please open it yourself."); } }
         private static string BALLOON_RESTARTED { get { return UiText.Pick(
-            "\ube0c\ub77c\uc6b0\uc800\ub97c \ub2e4\uc2dc \uc2dc\uc791\ud588\uc2b5\ub2c8\ub2e4(\ub2e4\uc2dc \uc2dc\uc791\ud558\uae30 \uc804\uc5d0 \ubd99\uc7a1\uace0 \uc788\ub358 \uba54\ubaa8\ub9ac {0} GB). \ucc3d\uc740 \ud2b8\ub808\uc774\uc5d0 \uc788\uc2b5\ub2c8\ub2e4.",
-            "The browser was restarted (it was holding {0} GB). Its window is in the tray."); } }
+            "\ube0c\ub77c\uc6b0\uc800\ub97c \ub2e4\uc2dc \uc2dc\uc791\ud588\uc2b5\ub2c8\ub2e4{0}. \ucc3d\uc740 \ud2b8\ub808\uc774\uc5d0 \uc788\uc2b5\ub2c8\ub2e4.",
+            "The browser was restarted{0}. Its window is in the tray."); } }
+        private static string HELD_BEFORE { get { return UiText.Pick(
+            " (\ub2e4\uc2dc \uc2dc\uc791\ud558\uae30 \uc804\uc5d0 \ubd99\uc7a1\uace0 \uc788\ub358 \uba54\ubaa8\ub9ac {0} GB)",
+            " (it was holding {0} GB)"); } }
         private static string BALLOON_AUTO_ON { get { return UiText.Pick(
             "\ucc3d\uc774 \ud2b8\ub808\uc774\uc5d0 \uc788\uace0 {0}\ubd84 \ub3d9\uc548 \uc785\ub825\uc774 \uc5c6\uc744 \ub54c\ub9cc \ub2e4\uc2dc \uc2dc\uc791\ud569\ub2c8\ub2e4. \uc800\uc7a5\ud558\uc9c0 \uc54a\uc740 \uc785\ub825, \uc2dc\ud06c\ub9bf \ucc3d, \ube0c\ub77c\uc6b0\uc800 \uc548\uc5d0\uc11c \ub3cc\ub358 AI \uc791\uc5c5\uc740 \uc0ac\ub77c\uc9c8 \uc218 \uc788\uc2b5\ub2c8\ub2e4.",
             "The browser restarts only while its window is in the tray and there was no input for {0} minutes. Unsaved input, incognito windows and AI tasks running inside the browser can be lost."); } }
@@ -3544,8 +3547,9 @@ namespace CloseToTrayHelper
             else if ((signals & SIGNAL_BALLOON_START_FAILED) != 0) ShowBalloon(BALLOON_START_FAILED);
             else if ((signals & SIGNAL_BALLOON_RESTARTED) != 0)
             {
-                ShowBalloon(string.Format(BALLOON_RESTARTED,
-                    _heldBeforeRestartGB < 0 ? "?" : _heldBeforeRestartGB.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)), ToolTipIcon.Info);
+                string held = _heldBeforeRestartGB < 0 ? ""
+                    : string.Format(System.Globalization.CultureInfo.InvariantCulture, HELD_BEFORE, Math.Round(_heldBeforeRestartGB, 1));
+                ShowBalloon(string.Format(BALLOON_RESTARTED, held), ToolTipIcon.Info);
             }
         }
 

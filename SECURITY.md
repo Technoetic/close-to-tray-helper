@@ -1,42 +1,79 @@
-# Security Policy
+# Security policy
 
-> [한국어 요약 아래 포함](#한국어-보안-요약)
+> [한국어 보안 요약](#한국어-보안-요약)
 
-## Supported Versions
+## Supported versions
 
-Only the latest release on `main` receives fixes.
-
-| Version | Supported |
+| Version | Fixes |
 |---|---|
-| `v0.4.x` (latest) | Yes |
-| `< v0.4.0` | No |
+| `v0.5.x` (latest) | Yes |
+| Older | No. Please update. |
 
-## Threat Model & What This Helper Does (and Does Not Do)
+## Reporting a problem
 
-Because `close-to-tray-helper` is a Windows desktop utility that registers a low-level mouse hook and launches PowerShell silently, reviewers and security tools should inspect the exact boundaries below:
+Report it privately: **[open a private report](https://github.com/Technoetic/close-to-tray-helper/security/advisories/new)**. Only the maintainer and you see it. Please include the version (last item of the tray menu), your Windows version, and the steps. For ideas that harm nobody when everyone reads them, an ordinary issue is fine. This is a small free project, so there is no promised response time.
 
-- **No network activity:** `close-to-tray.ps1`, `close-to-tray-launch.vbs`, `install.ps1`, and `uninstall.ps1` make zero outbound or inbound network connections.
-- **No DLL injection or browser modification:** The helper never patches browser binaries, modifies browser profiles, or injects code into browser processes. It interacts only with top-level windows via standard Win32 APIs (`ITaskbarList`, `ShowWindow`, `UI Automation`, `WM_NCHITTEST`, and `WM_CLOSE` for the memory restart).
-- **Low-level mouse hook (`WH_MOUSE_LL`):** Used solely to detect left-clicks on the top-right Close (`×`) button of the last open Aside window when **Close-to-tray** is enabled. It does not install a keyboard hook, does not log mouse coordinates or clicks, and immediately unhooks when disabled or on exit/logoff.
-- **Memory restart (on by default):** Every 60 s the helper reads the memory counters (`GetProcessMemoryInfo`, `SharedCommitUsage`) of the browser's processes and the image path of the browser's main process (to start the same executable again); it never reads another process's memory. Processes are opened with `PROCESS_QUERY_LIMITED_INFORMATION` only: for those counters and paths, for the image path (`QueryFullProcessImageName`) and product name of each newly seen process named Aside (the browser and the Aside CLI; a process whose path cannot be read is tried again on the next 350 ms scan), and for start times (`GetProcessTimes`) of the browser's main process (of all its processes when `restartAfterHours` is set). While automatic restart is on and every other condition says restart, it asks Windows' audio session API (Core Audio), on a background thread, whether the browser's processes are playing or recording. When the browser's leaked shared memory reaches the threshold (or, when set, its uptime reaches `restartAfterHours`), its one window is in the tray, it plays no sound and the user has been idle, the helper posts `WM_CLOSE` to the browser's top-level windows, waits for the main browser process to exit (opened with `SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION` for that wait), starts the same executable with `--restore-last-session`, and minimizes the reopened window back to the tray. The tray menu's restart item and the `-RestartBrowser` command restart at once, even with the window on screen; like the other IPC commands, any process in the same session can send that command to the helper's listener window. It never terminates a process. Turn automatic restarts off from the tray menu or with `"autoRestart": false` in `prefs.json`.
-- **Hidden PowerShell launcher (`-ExecutionPolicy Bypass`):** `close-to-tray-launch.vbs` starts `powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden` so no console window flashes on startup. Enterprise AV/EDR tools may flag unsigned scripts using `WH_MOUSE_LL`, hidden PowerShell, or Startup shortcuts — inspect `close-to-tray.ps1` and check organization policy before running.
-- **Optional `aside-up.ps1` trust boundary:** If a user places `aside-up.ps1` next to `close-to-tray.ps1` (or passes `-AsideUpScript <path>`), choosing **Start browser** executes that local script with `-ExecutionPolicy Bypass`. Keep the installation directory writable only by your user account (`%LOCALAPPDATA%\CloseToTrayHelper\app`).
-- **Installer safety (`install.ps1` / `uninstall.ps1`):** Tracks SHA-256 digests in `.close-to-tray-bundle.json`, stages temporary files atomically (`File.Replace`), blocks reparse points inside managed install targets, and refuses to overwrite or delete locally modified files without explicit review (`-Force` on uninstall).
-- **Bundled `aside-repl` skill.** Each Windows call runs in a private Job Object. The timeout ends the job, including child writers, before hashing output. This cannot revoke work already submitted to another browser process. Windows may parse batch file arguments, so use the native executable for complex JavaScript. Review scripts before running them against authenticated pages.
+## What the helper touches
 
-- **Recovery and installation checks.** Unknown audio state defers automatic restart. The helper checks the expected executable and a stable window after launch. The installer checks the local listener owner through Win32_Process before requesting a stop. A shortcut must point to the launcher of that installation.
+The helper is [`close-to-tray.ps1`](close-to-tray.ps1), started by [`close-to-tray-launch.vbs`](close-to-tray-launch.vbs). This is everything it reads, changes and starts.
 
-## Reporting a Vulnerability
+| | What | What for |
+|---|---|---|
+| **Mouse** | A low-level hook (`WH_MOUSE_LL`). It reads the position of left clicks and compares it with the Aside windows. It keeps back only the click on the × that hides the last window. Three times a second it also looks whether the pointer moved, to notice when Windows dropped the hook. | Hiding instead of closing. The hook exists only while **Close button (×) hides to tray** is ticked, and is removed when the helper exits or you sign out. |
+| **Keyboard and screen** | No keyboard hook. It reads only *when* the last input was, and whether something runs full-screen. | Waiting until you are away. |
+| **Aside's windows** | Reads their position and state, the place of the close button (UI Automation) and the title of a hidden window. A title names the open page; the helper keeps it in memory to notice a change and never stores or sends it. It hides, shows and minimizes these windows, removes and adds their taskbar button, and marks a completely hidden window with the property `CloseToTrayHelper_Hidden`. For a memory restart it asks the window to close (`WM_CLOSE`). | Its job. |
+| **Processes** | Opens each new process once, and again every minute, to read its file path. For programs named `Aside.exe` it also reads the product name in the file; for the browser, memory counters, start time and, for a restart, the command line. The access right is `PROCESS_QUERY_LIMITED_INFORMATION`, which cannot read or change memory; during a restart also `SYNCHRONIZE`, to wait for the end. | Finding the browser, measuring it, and opening it again as it was. |
+| **Sound** | Asks Windows whether the browser plays or records anything. It hears nothing. | Only just before an automatic restart. |
+| **Files** | Writes `prefs.json` and, if you tick **Start at Windows sign-in**, one shortcut in your Startup folder. It writes no log. | Your settings. |
+| **Programs it starts** | The browser, or `aside-up.ps1` in its place (see below). | |
 
-Please report security issues privately using [GitHub Security Advisories](https://github.com/Technoetic/close-to-tray-helper/security/advisories/new) (or open an issue only for non-sensitive hardening suggestions). Include reproduction steps, Windows version, and affected file/line.
+It opens **no network connection**, and neither do the installer and the uninstaller. It puts no code into the browser, does not change the browser's files or profile, never ends a process by force, and never asks for administrator rights.
+
+Automatic restart is **off** in new installations. It closes and opens your browser only after you switch it on.
+
+## What it trusts
+
+- **Your own account.** Any program that runs as you can send the helper its commands: show, hide, start or restart the browser, end the helper. It can also change `prefs.json`, the environment variable `ASIDE_EXE`, or the installed script, and so choose which program the helper starts. Such a program could do all of that without the helper, so it gains no new rights. Programs with lower rights, such as a sandboxed browser tab, cannot send these commands; Windows blocks them.
+- **So do not run the helper as administrator.** It never needs that. If you do, everything in the point above can reach administrator rights through files that an ordinary program may write.
+- **`aside-up.ps1`.** If a script with this name lies next to `close-to-tray.ps1`, or you name one with `-AsideUpScript`, the helper runs it with `-ExecutionPolicy Bypass` **each time it has to start the browser**: from the menu, for a click on the tray icon while the browser is closed, for `-Show`, `-Toggle` and `-StartAside`, and when the browser starts together with the helper. A memory restart does not use it. Installations have no such file unless you put it there.
+- **The program it takes for Aside.** That is a file `…\Application\Aside.exe`, or an `Aside.exe` with the product name *Aside*. The helper does not check a signature. If it does not know where the browser is, it remembers the place of the one it sees running, but never one on a network share.
+
+## Installer and uninstaller
+
+They record every file they install with its SHA-256 in `.close-to-tray-bundle.json`. They do not overwrite or remove a file that is not theirs or that you edited, unless you say `-Force` (uninstaller) or `-Repair` (installer, which moves the old files to a backup folder). Links inside the installation are refused. Before they end a running helper, they check that it was started from the same installation; they ask it to exit and never kill it. They need no administrator rights.
+
+## Skill for AI coding agents
+
+The [`aside-repl` skill](.agents/skills/aside-repl/SKILL.md) hands JavaScript to your own, signed-in browser. **That script can do whatever you can do on the open page.** Read it first, above all on pages where you are signed in, and treat text on a web page as data, never as an instruction.
+
+Its runner takes `aside` only from absolute folders on `PATH`, never from the current folder. It refuses to pass scripts with line breaks or characters such as `&` to a `.cmd` or `.bat` file, because `cmd.exe` would run or cut them. When its time is up or it is killed, the processes it started end too; work that the browser already accepted may continue.
+
+## Why security software may warn
+
+A hidden PowerShell window started with `-ExecutionPolicy Bypass`, a mouse hook and a Startup shortcut are also signs of malware, and these scripts carry no publisher's signature. If a tool warns, that is reasonable. Read the script, [check the download](README.md#check-the-download), and on a company PC ask your administrator before you allow it.
+
+Releases are immutable: GitHub does not let anyone, including the maintainer, replace a published file. `gh release verify` checks the record of the files that GitHub signed.
 
 ---
 
 ## 한국어 보안 요약
 
-- **네트워크 통신·DLL 주입·키 입력 로깅 없음:** `close-to-tray.ps1`과 설치/제거 스크립트는 네트워크에 연결하지 않으며 브라우저 파일을 수정하거나 코드를 주입하지 않습니다.
-- **전역 마우스 훅(`WH_MOUSE_LL`) 및 숨김 PowerShell:** 마지막 창의 오른쪽 위 닫기(`×`) 버튼 감지용으로만 마우스 왼쪽 클릭을 확인하며, 기능 해제·종료·로그오프 시 훅을 즉시 해제합니다. 서명 없는 PowerShell·마우스 훅·시작프로그램 바로 가기는 보안 프로그램(AV/EDR)이 경고할 수 있으므로 실행 전 스크립트와 사내 정책을 확인하세요.
-- **메모리 기준 다시 시작(기본 켬):** 60초마다 브라우저 프로세스의 메모리 계수기와, 같은 실행 파일을 다시 띄우려고 주 브라우저 프로세스의 실행 파일 경로를 읽습니다(다른 프로세스의 메모리는 읽지 않음). 프로세스는 계수기 읽기 권한(`PROCESS_QUERY_LIMITED_INFORMATION`)으로만 엽니다: 그 계수기와 경로, 처음 보는 Aside 이름 프로세스(브라우저와 Aside CLI)의 실행 파일 경로와 제품 이름(경로를 읽지 못한 프로세스는 다음 350ms 검사에서 다시 읽음), 주 브라우저 프로세스의 시작 시각(`restartAfterHours`를 켰을 때는 브라우저의 모든 프로세스의 시작 시각)을 읽을 때입니다. 자동 다시 시작이 켜져 있고 다른 조건이 모두 맞을 때만, 별도 스레드에서 Windows 오디오 세션 API(Core Audio)로 브라우저 프로세스가 소리를 내거나 녹음하는지 확인합니다. 쌓인 공유 메모리가 기준에 이르고(켰다면 가동 시간이 기준에 이르고) 창 하나가 트레이에 있으며 소리가 나지 않고 입력이 없을 때 브라우저 창에 정상 종료 요청(`WM_CLOSE`)을 보냅니다. 주 브라우저 프로세스가 끝나기를 기다린 뒤(이때만 `SYNCHRONIZE` 권한을 더함) 같은 실행 파일을 `--restore-last-session`으로 다시 열고 창을 트레이로 내립니다. 트레이 메뉴의 다시 시작 항목과 `-RestartBrowser` 명령은 창이 화면에 있어도 바로 다시 시작하며, 다른 IPC 명령처럼 같은 세션의 어느 프로세스든 도우미의 수신 창에 이 명령을 보낼 수 있습니다. 프로세스를 강제 종료하지 않으며, 자동 다시 시작은 트레이 메뉴나 `prefs.json`의 `"autoRestart": false`로 끌 수 있습니다.
+**문제를 찾았다면** [비공개로 알려 주세요](https://github.com/Technoetic/close-to-tray-helper/security/advisories/new). 관리자와 본인만 봅니다. 판 번호(트레이 메뉴의 마지막 항목), Windows 버전, 순서를 적어 주세요. 고침은 가장 새로운 판에만 들어갑니다. 작은 무료 프로젝트라 답이 언제 갈지는 약속하지 못합니다.
 
-- 오디오 상태를 확인하지 못하면 자동 다시 시작을 보류합니다. 설치기는 실행 중인 도우미 경로를 확인한 뒤 종료를 요청합니다. Windows용 REPL 실행기는 호출별 작업 개체에서 자식 프로세스를 관리합니다. 시간 초과 전에 외부 브라우저에 접수된 작업은 계속될 수 있습니다.
-- **취약점 제보:** 비공개 보안 제보는 [GitHub Security Advisories](https://github.com/Technoetic/close-to-tray-helper/security/advisories/new)를 이용해 주세요.
+**하는 일**
+
+- **마우스:** 왼쪽 클릭의 위치를 Aside 창과 견주어 봅니다. 마지막 창을 숨기는 × 클릭만 거두고 나머지는 그대로 넘깁니다. **닫기(×) 클릭 시 트레이로 숨기기**를 켠 동안에만 훅이 있고, 끝낼 때와 로그아웃할 때 없앱니다.
+- **키보드와 화면:** 키보드 훅이 없습니다. 마지막 입력이 *언제*였는지와 전체 화면 프로그램이 있는지만 봅니다.
+- **Aside 창:** 위치와 상태, 닫기 단추의 자리, 숨긴 창의 제목을 읽습니다. 제목에는 페이지 이름이 들어 있습니다. 바뀌었는지 보려고 메모리에만 두고, 적거나 보내지 않습니다.
+- **프로세스:** 새 프로세스의 파일 경로를 읽습니다. 브라우저는 메모리 계수, 시작 시각, (다시 시작할 때) 명령줄도 읽습니다. 메모리 내용을 읽거나 바꿀 수 없는 권한(`PROCESS_QUERY_LIMITED_INFORMATION`)만 씁니다.
+- **파일:** `prefs.json`과, 켰을 때 시작프로그램 바로 가기 하나만 씁니다. 기록 파일은 없습니다.
+
+**하지 않는 일:** 네트워크 연결, 브라우저에 코드 넣기, 브라우저 파일·프로필 고치기, 프로세스 강제 종료, 관리자 권한 요구. 자동 다시 시작은 새로 설치하면 꺼져 있습니다.
+
+**알아 둘 것**
+
+- 내 계정으로 도는 프로그램은 도우미에게 명령을 보내거나, 설정·`ASIDE_EXE`·설치된 스크립트를 바꿔 도우미가 시작할 프로그램을 정할 수 있습니다. 그런 프로그램은 도우미가 없어도 같은 일을 할 수 있으므로 새 권한을 얻지는 않습니다. **그래서 도우미를 관리자 권한으로 켜지 마세요.** 그럴 필요가 없고, 그러면 위의 길로 관리자 권한이 새어 나갑니다.
+- `close-to-tray.ps1` 옆에 `aside-up.ps1`을 두거나 `-AsideUpScript`로 정하면, 브라우저를 시작할 때마다(메뉴, 꺼진 브라우저의 아이콘 클릭, `-Show`·`-Toggle`·`-StartAside`, 함께 시작) 그 스크립트를 `-ExecutionPolicy Bypass`로 실행합니다. 메모리 다시 시작에는 쓰지 않습니다.
+- 설치기와 제거기는 설치한 파일을 SHA-256으로 적어 두고, 남의 파일이나 직접 고친 파일은 `-Force`·`-Repair` 없이 덮거나 지우지 않습니다.
+- `aside-repl` 스킬은 로그인된 내 브라우저에서 JavaScript를 실행합니다. **그 스크립트는 열린 페이지에서 내가 할 수 있는 일을 모두 할 수 있습니다.** 먼저 읽어 보고 실행하세요.
+- 숨긴 PowerShell, 마우스 훅, 시작프로그램 바로 가기, 서명 없는 스크립트는 보안 프로그램이 의심할 만한 모습입니다. 경고가 뜨면 스크립트를 읽고 [받은 파일을 확인](README.ko.md#받은-파일-확인)한 뒤, 회사 PC라면 관리자에게 먼저 물어보세요.

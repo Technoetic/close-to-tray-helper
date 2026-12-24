@@ -98,7 +98,7 @@ def build_release_bundle(out_dir: Path, repo: Path = REPO_ROOT) -> tuple[Path, P
             zf.writestr(info, data)
 
     digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
-    sums_path.write_text(f"{digest}  {zip_name}\n", encoding="utf-8", newline="\n")
+    sums_path.write_bytes(f"{digest}  {zip_name}\n".encode("ascii"))
     return zip_path, sums_path, digest
 
 
