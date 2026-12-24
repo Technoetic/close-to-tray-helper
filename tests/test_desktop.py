@@ -1,7 +1,8 @@
 """Desktop tests: the real helper, a fake browser with real windows, real mouse and keyboard input.
 
-They start programs, move the mouse, restart Explorer and use the helper's fixed mutex, so they run only when
-CLOSE_TO_TRAY_DESKTOP=1 is set and are meant for a throw-away desktop such as a GitHub-hosted Windows runner.
+They start programs, move the mouse, restart Explorer, change the clock for a few seconds and use the helper's fixed
+mutex, so they run only when CLOSE_TO_TRAY_DESKTOP=1 is set and are meant for a throw-away desktop such as a
+GitHub-hosted Windows runner.
 
     CLOSE_TO_TRAY_DESKTOP=1     run them
     CTT_REPO=<folder>           test the scripts of this folder instead of this repository (an older version)
@@ -46,7 +47,7 @@ GROUPS = {
     "restart": ["13", "14", "15", "19"],
     "restart-off": ["12a", "12b", "12c"],
 }
-SMOKE = ["01", "02", "04a", "04b", "05a", "05b", "06"]
+SMOKE = ["01", "02", "04a", "04b", "05a", "05b", "06", "21", "22"]
 
 
 def menu_exit() -> tuple[str, str]:
