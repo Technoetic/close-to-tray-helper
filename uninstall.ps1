@@ -66,11 +66,9 @@ function Get-Digest([string] $Path, [string] $StopAt = '') {
     if ($null -ne (Get-CheckedAttributes -Path $Path -StopAt $StopAt)) {
         $sha = [Security.Cryptography.SHA256]::Create()
         try {
-            $fs = [IO.File]::OpenRead($Path)
-            try {
-                return [BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-', '')
-            } finally {
-                $fs.Dispose()
+            return Invoke-FileOperation 'read' $Path {
+                $fs = [IO.File]::OpenRead($Path)
+                try { [BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-', '') } finally { $fs.Dispose() }
             }
         } finally {
             $sha.Dispose()
@@ -82,6 +80,25 @@ function Get-Digest([string] $Path, [string] $StopAt = '') {
 function Invoke-FileOperation([string] $Action, [string] $Path, [scriptblock] $Operation) {
     try { & $Operation }
     catch { throw "Cannot $Action ${Path}: $($_.Exception.GetBaseException().Message)" }
+}
+
+# What to do about a problem that only the user can solve. Nothing for others.
+function Get-Advice([string] $Problem) {
+    switch -Regex ($Problem) {
+        '^Linked path' {
+            return 'That is a link to another place, and nothing is written or removed through a link. Put a real folder there or name another one.'
+        }
+        '^Unexpected file or directory' {
+            return 'There is a file where a folder has to be, or the other way round. Rename it or move it away, then try again.'
+        }
+        '^Read-only' {
+            return 'Clear the Read-only box in the properties of that file, then try again.'
+        }
+        '-(?:Repair|AppOnly)' { return }
+        '^(?:Unrecognized install manifest|Missing primary file in manifest|Invalid (?:skill list|skill directory|file or hashes in manifest)): ' {
+            return "The list of installed files is damaged. Run install.cmd -Repair -AppDir `"$app`" from an extracted release, then uninstall again."
+        }
+    }
 }
 
 # powershell.exe -File passes 'C:\a,C:\b' as one string. A colon cannot occur
@@ -514,13 +531,15 @@ try {
 
     if ($appPlan -and $isDefaultAppRoot) {
         $prefsFile = Join-Path $parentRoot 'prefs.json'
-        if (-not $KeepPrefs.IsPresent -and (Test-Path -LiteralPath $prefsFile -PathType Leaf)) {
+        # The helper writes .new before it replaces the file, and keeps a file that it could not read as .bad.
+        foreach ($file in $prefsFile, "$prefsFile.new", "$prefsFile.bad") {
+            if ($KeepPrefs.IsPresent -or !(Test-Path -LiteralPath $file -PathType Leaf)) { continue }
             if ($helper) {
                 # Every copy of the helper reads the same preferences.
-                Write-Host "Kept preferences for the running helper: $prefsFile"
+                Write-Host "Kept preferences for the running helper: $file"
             } else {
-                Invoke-FileOperation 'remove' $prefsFile { Remove-Item -LiteralPath $prefsFile -Force }
-                Write-Host "Removed preferences: $prefsFile"
+                Invoke-FileOperation 'remove' $file { Remove-Item -LiteralPath $file -Force }
+                Write-Host "Removed preferences: $file"
             }
         }
         if (!$helper) { Remove-StagingFiles $prefsFile $parentRoot }
@@ -533,6 +552,8 @@ try {
     Write-Host 'Uninstall complete.'
 } catch {
     [Console]::Error.WriteLine("Uninstallation failed: " + $_.Exception.Message)
+    $advice = Get-Advice $_.Exception.Message
+    if ($advice) { [Console]::Error.WriteLine($advice) }
     exit 1
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }

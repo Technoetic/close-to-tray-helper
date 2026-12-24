@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 namespace CloseToTrayHelper.Tests
@@ -75,11 +76,43 @@ namespace CloseToTrayHelper.Tests
             public bool Asks;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct COPYDATASTRUCT
+        {
+            public IntPtr kind;
+            public int size;
+            public IntPtr data;
+        }
+
         private const string CLASS_NAME = "Chrome_WidgetWin_1";
         private static readonly WndProc s_proc = Proc;
         private static readonly object s_gate = new object();
         private static readonly Dictionary<IntPtr, State> s_states = new Dictionary<IntPtr, State>();
         private static readonly HashSet<string> s_registered = new HashSet<string>();
+        private static readonly List<string> s_taskbar = new List<string>();
+
+        // What a window of the class Shell_TrayWnd was told about tray icons: "add", "change" or "remove" and the texts.
+        public static bool TaskbarWasTold(string what, string text)
+        {
+            lock (s_gate) return s_taskbar.Exists(told => told.StartsWith(what + ":", StringComparison.Ordinal) && told.Contains(text));
+        }
+
+        public static void ForgetTaskbar() { lock (s_gate) s_taskbar.Clear(); }
+
+        // Shell_NotifyIcon sends the taskbar a number (what to do) and the fixed-size texts of the icon.
+        private static void NoteTaskbar(IntPtr lParam)
+        {
+            var copy = (COPYDATASTRUCT)Marshal.PtrToStructure(lParam, typeof(COPYDATASTRUCT));
+            if (copy.kind.ToInt64() != 1 || copy.size < 40) return;
+            int what = Marshal.ReadInt32(copy.data, 4);
+            var told = new StringBuilder(what == 0 ? "add:" : what == 1 ? "change:" : what == 2 ? "remove:" : "other:");
+            for (int at = 32; at + 1 < copy.size; at += 2)
+            {
+                char c = (char)Marshal.ReadInt16(copy.data, at);
+                told.Append(c < ' ' ? ' ' : c);
+            }
+            lock (s_gate) s_taskbar.Add(told.ToString());
+        }
 
         // Opens a window on a new thread and returns its handle. The thread ends when the window is destroyed.
         public static IntPtr Open(string title, int x, int y, int width, int height, bool asks, bool minimized, out Thread thread,
@@ -156,6 +189,9 @@ namespace CloseToTrayHelper.Tests
                 case 0x0084:   // WM_NCHITTEST
                     if (state.HitDelay > 0) Thread.Sleep(state.HitDelay);
                     break;
+                case 0x004A:   // WM_COPYDATA
+                    NoteTaskbar(lParam);
+                    return new IntPtr(1);
                 case BLOCK:
                     Thread.Sleep(wParam.ToInt32());
                     return IntPtr.Zero;

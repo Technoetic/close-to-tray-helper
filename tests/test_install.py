@@ -6,6 +6,7 @@ helper in the bundle is a stub. The tests therefore never see or signal a real h
 import ctypes
 import hashlib
 import json
+import msvcrt
 import os
 from pathlib import Path
 import re
@@ -102,6 +103,8 @@ class TestBundleInstall(unittest.TestCase):
         self.env = os.environ.copy()
         self.env.update(
             CI="1",
+            # What a new Windows does with scripts: an entry point has to bring its own permission.
+            PSExecutionPolicyPreference="Restricted",
             USERPROFILE=str(self.profile),
             HOME=str(self.profile),
             HOMEDRIVE=self.profile.drive,
@@ -408,14 +411,26 @@ class TestBundleInstall(unittest.TestCase):
         self.assertFalse((self.skills[1] / "SKILL.md").exists())
         self.assertFalse((self.skills[2]).exists())
 
+    def settings_files(self):
+        # The helper writes .new before it replaces the file, and keeps one that it could not read as .bad.
+        return [self.app.parent / f"prefs.json{end}" for end in ("", ".new", ".bad")]
+
     def test_uninstall_keeps_the_settings_when_asked(self):
-        prefs = self.app.parent / "prefs.json"
         for options, kept in ((["-KeepPrefs"], True), ([], False)):
             self.install("-AppOnly")
-            prefs.write_bytes(b'{"mode":"HideWindow"}')
+            for file in self.settings_files():
+                file.write_bytes(file.name.encode())
             self.uninstall("-StartupDir", self.startup, *options)
             self.assertFalse(self.app.exists())
-            self.assertEqual(prefs.read_bytes() if prefs.exists() else None, b'{"mode":"HideWindow"}' if kept else None)
+            self.assertEqual([file.read_bytes() for file in self.settings_files() if file.exists()],
+                             [b"prefs.json", b"prefs.json.new", b"prefs.json.bad"] if kept else [])
+        self.assertFalse(self.app.parent.exists())
+
+    def test_uninstall_finds_an_unreadable_settings_file_that_stands_alone(self):
+        self.install("-AppOnly")
+        self.settings_files()[2].write_bytes(b"{ broken")
+        self.uninstall("-StartupDir", self.startup)
+        self.assertFalse(self.app.parent.exists())
 
     def test_custom_uninstaller_remembers_skills_and_preserves_other_install(self):
         self.install("-AllHosts")
@@ -609,7 +624,8 @@ class TestBundleInstall(unittest.TestCase):
         self.install("-AppOnly")
         child = self.start_helper(self.app / "close-to-tray.ps1")
         self.release_update()
-        self.assertIn("currently running", self.install("-AppOnly").stdout)
+        line = next(line for line in self.install("-AppOnly").stdout.splitlines() if "currently running" in line)
+        self.assertIn("install.cmd -Restart", line)
         self.assertEqual(self.helper_pid(), child.pid)
         self.assertNotIn("message=", self.helper_log(child.pid))
 
@@ -643,8 +659,8 @@ class TestBundleInstall(unittest.TestCase):
         other = self.profile / "copy A"
         self.install("-AppDir", other, "-AppOnly")
         self.install("-AppOnly")
-        prefs = self.app.parent / "prefs.json"
-        prefs.write_bytes(b"{}")
+        for file in self.settings_files():
+            file.write_bytes(b"{}")
         child = self.start_helper(other / "close-to-tray.ps1")
         self.release_update()
         before = self.tree()
@@ -652,11 +668,15 @@ class TestBundleInstall(unittest.TestCase):
         self.assertIn(r"copy A\close-to-tray.ps1", proc.stdout)
         self.assert_tree(before)
 
+        line = next(line for line in self.install("-AppOnly").stdout.splitlines() if "currently running" in line)
+        self.assertIn(r"copy A\close-to-tray.ps1", line)
+        self.assertNotIn("-Restart", line)
+
         proc = self.uninstall("-StartupDir", self.startup)
         line = next(line for line in proc.stdout.splitlines() if "another folder" in line)
         self.assertIn(r"copy A\close-to-tray.ps1", line)
         self.assertFalse(self.app.exists())
-        self.assertTrue(prefs.exists(), "the running copy still uses these preferences")
+        self.assertTrue(all(file.exists() for file in self.settings_files()), "the running copy still uses these")
         self.assertEqual(self.helper_pid(), child.pid)
         self.assertNotIn("message=", self.helper_log(child.pid))
 
@@ -679,6 +699,8 @@ class TestBundleInstall(unittest.TestCase):
         self.uninstall("-StartupDir", self.startup, error_file="Cannot verify the running helper")
         self.install("-AppOnly", "-Restart", error_file="Cannot verify the running helper")
         self.assert_tree(before)
+        # Without -Restart there is nothing to signal, so the update goes through.
+        self.assertIn("currently running", self.install("-AppOnly").stdout)
         self.assertEqual(self.helper_pid(), child.pid)
         self.assertNotIn("message=", self.helper_log(child.pid))
 
@@ -955,6 +977,27 @@ class TestBundleInstall(unittest.TestCase):
         self.uninstall("-StartupDir", self.startup)
         self.assertFalse(target.exists())
 
+    def as_older_version(self, folder, kind):
+        """Give a folder the list that versions before v0.4.0 wrote: no owner and no skill folders."""
+        manifest = folder / ".close-to-tray-bundle.json"
+        files = json.loads(manifest.read_text(encoding="utf-8"))["files"]
+        manifest.write_text(json.dumps({"format": f"close-to-tray-helper/{kind}/1", "files": files}), encoding="utf-8")
+
+    def test_app_only_update_of_an_old_version_names_the_skills_it_leaves_behind(self):
+        self.install("-AllHosts")
+        self.as_older_version(self.app, "app")
+        for skill in self.skills[:2]:
+            self.as_older_version(skill, "aside-repl")
+        shutil.rmtree(self.skills[2])
+        notes = [line for line in self.install("-AppOnly").stdout.splitlines() if "without -AppOnly" in line]
+        self.assertEqual([[str(skill.relative_to(self.profile)) in note for skill in self.skills] for note in notes],
+                         [[True, True, False]])
+        # What the note asks for is enough.
+        self.assertNotIn("without -AppOnly", self.install().stdout)
+        self.assertNotIn("without -AppOnly", self.install("-AppOnly").stdout)
+        self.uninstall("-StartupDir", self.startup)
+        self.assertEqual([skill for skill in self.skills if skill.exists()], [])
+
     def test_stray_word_and_backslash_before_a_quote_are_explained(self):
         one, two = self.root / "one", self.root / "two"
         self.install("-SkillsDir", f"{one},", two, error_file=two.name)
@@ -1052,7 +1095,9 @@ class TestBundleInstall(unittest.TestCase):
         made = subprocess.run(["cmd", "/c", "mklink", "/J", str(self.app), str(real)], capture_output=True, text=True)
         self.assertEqual(made.returncode, 0, made.stderr)
         self.addCleanup(self.app.rmdir)
-        self.install("-AppOnly", "-Repair", error_file="Linked path requires manual review")
+        self.assertIn("Put a real folder there", self.install("-AppOnly", "-Repair", error_file="Linked path").stdout)
+        self.assertIn("Put a real folder there",
+                      self.uninstall("-StartupDir", self.startup, error_file="Linked path").stdout)
         self.assertEqual([f.name for f in real.iterdir()], ["LICENSE"])
         self.assertEqual(self.backups(), [])
 
@@ -1129,6 +1174,42 @@ class TestBundleInstall(unittest.TestCase):
         self.assertEqual(list(self.app.glob("*.tmp")), [])
         self.install("-AppOnly")
         self.assert_payloads(self.app, [])
+
+    def test_error_names_a_file_that_is_locked(self):
+        self.install("-AppOnly")
+        # The file can be opened, but not read. Windows names no file then.
+        with (self.app / "LICENSE").open("rb+") as f:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            for run in (lambda: self.install("-AppOnly", error_file="Cannot read"),
+                        lambda: self.uninstall("-StartupDir", self.startup, error_file="Cannot read")):
+                self.assertRegex(run().stdout, r"Cannot read [^\r\n]*LICENSE: ")
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        self.assert_payloads(self.app, [])
+
+    def test_errors_that_only_the_user_can_solve_say_what_to_do(self):
+        self.app.parent.mkdir(parents=True)
+        self.app.write_bytes(b"mine")
+        self.assertIn("Rename it", self.install("-AppOnly", error_file="Unexpected file or directory").stdout)
+        self.app.unlink()
+
+        self.install("-AppOnly")
+        self.release_update()
+        read_only = self.app / "LICENSE"
+        read_only.chmod(0o444)
+        self.addCleanup(lambda: read_only.exists() and read_only.chmod(0o666))
+        self.assertIn("Clear the Read-only box", self.install("-AppOnly", error_file="Read-only file").stdout)
+        read_only.chmod(0o666)
+
+        manifest = self.app / ".close-to-tray-bundle.json"
+        good = json.loads(manifest.read_text(encoding="utf-8"))
+        for damaged in (None, dict(good, files={}), dict(good, files={"close-to-tray.ps1": "00"}), dict(good, skillTargets="x")):
+            manifest.write_text("{ broken" if damaged is None else json.dumps(damaged), encoding="utf-8")
+            for batch in (self.package / "uninstall.cmd", self.app / "uninstall.cmd"):
+                with self.subTest(damaged=damaged, batch=batch.parent.name):
+                    proc = self.uninstall("-StartupDir", self.startup, batch_path=batch, error_file="Uninstallation failed")
+                    self.assertRegex(proc.stdout, r'install\.cmd -Repair -AppDir "[^"\r\n]*CloseToTrayHelper\\app"')
+            self.assertEqual(self.install("-AppOnly", error_file="Installation failed").stdout.count("-Repair"), 1)
 
     # -- entry points ---------------------------------------------------
     def poison_module_path(self):
@@ -1240,6 +1321,19 @@ class TestBundleInstall(unittest.TestCase):
         proc = self.install_with_restart_default("$false", extra="# next release")
         self.assertFalse(self.prefs.exists(), "the old default is gone, so nothing is left to keep")
         self.assertNotIn("utomatic restart", proc.stdout)
+
+    def test_missing_old_script_is_no_reason_to_be_silent_about_automatic_restart(self):
+        for prefs, told in ((None, True), (b'{"mode":"HideWindow"}', True), (b'{"autoRestart":true}', False)):
+            with self.subTest(prefs=prefs):
+                self.app.exists() and shutil.rmtree(self.app)
+                self.prefs.unlink(missing_ok=True)
+                self.assertNotIn("utomatic restart", self.install_with_restart_default("$true").stdout)
+                if prefs:
+                    self.prefs.write_bytes(prefs)
+                (self.app / "close-to-tray.ps1").unlink()
+                proc = self.install_with_restart_default("$false")
+                self.assertEqual("Automatic restart is off now" in proc.stdout, told, proc.stdout)
+                self.assertEqual(self.prefs.read_bytes() if self.prefs.exists() else None, prefs)
 
     def test_update_from_a_version_without_the_setting_stores_nothing(self):
         self.install_with_restart_default(None)

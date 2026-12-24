@@ -19,12 +19,12 @@ A pull request can be merged when the check **Windows unit tests and release bun
 ## Making a release
 
 1. Set `$HelperVersion` in `close-to-tray.ps1`. Bring both READMEs (installation, check of the download, changes) and the table in `SECURITY.md` to the same version; the tests compare them. Merge this like any other change.
-2. In a clean checkout of `main`, build the two files with Python 3.12. The build stops if the tag does not fit the version or a file is not committed.
+2. In a clean checkout of `main`, build the two files with Python 3.12. The build stops if the tag does not fit the version or already names another commit, if a file is not committed, or with another Python version.
 
    ```powershell
    python tools/build_release_zip.py --tag v1.2.3 --out dist
    ```
 
-3. Tag that commit and push the tag. A `v…` tag can never be moved or deleted. Wait for the CI run of the tag; the last job prints the SHA-256 of its own build, which must be the one in `dist/SHA256SUMS.txt`.
+3. Wait until the CI run of that commit on `main` has passed. Its last job prints the SHA-256 of its own build, which must be the one in `dist/SHA256SUMS.txt`. Compare it now: a `v…` tag can never be moved or deleted. Then tag the commit, push the tag, and compare once more with the CI run of the tag.
 4. Create the release **as a draft** and attach both files. Read it once more: after publishing, nobody can change or replace anything. A fault then needs a new version.
 5. Publish, and check it like a user: `gh release verify`, download, and `install.cmd -Restart` over the version before.

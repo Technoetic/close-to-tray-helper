@@ -43,11 +43,11 @@ RELEASE_URL = "https://github.com/Technoetic/close-to-tray-helper/releases/downl
 # Case numbers per job. Every case is in exactly one group; "smoke" repeats some for other Windows images.
 GROUPS = {
     "clicks": ["01", "02", "03", "04a", "04b", "05a", "05b", "06", "08a", "09a", "09b", "21", "22"],
-    "recovery": ["07", "08b", "10", "11", "16", "17", "18", "20"],
+    "recovery": ["07", "08b", "10", "11", "16", "17", "18", "20", "23"],
     "restart": ["13", "14", "15", "19"],
     "restart-off": ["12a", "12b", "12c"],
 }
-SMOKE = ["01", "02", "04a", "04b", "05a", "05b", "06", "21", "22"]
+SMOKE = ["01", "02", "04a", "04b", "05a", "05b", "06", "17", "21", "22", "23"]
 
 
 def menu_exit() -> tuple[str, str]:
@@ -507,6 +507,18 @@ class DesktopTests(DesktopCase):
             time.sleep(0.05)
         desktop.click(x, y, on=window)
         self.wait_in_tray(window)
+
+    @desktop_case
+    def test_23_tray_goes_on_after_the_clock_was_set_back(self):
+        window, = self.start_browser()
+        self.start_helper()
+        self.close_and_reopen(window)  # the helper remembers when it brought the window back
+        with desktop.ClockMoved(hours=-2):
+            desktop.click(*desktop.caption_button(window, desktop.MINIMIZE), on=window)
+            self.wait_in_tray(window)
+            self.helper.tray_click()
+            self.wait_open(window)
+            self.close_and_reopen(window)
 
     @desktop_case
     def test_18_two_helpers_started_together_leave_one(self):

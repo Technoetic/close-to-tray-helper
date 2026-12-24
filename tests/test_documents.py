@@ -20,8 +20,8 @@ SECOND, MINUTE, HOUR = 1000, 60000, 3600000
 
 # (file, where the code has the number, divided by, what HOW-IT-WORKS.md says, what VISUAL-GUIDE.md says)
 NUMBERS = [
-    (TRAY, r"winRect\.Right - (\d+)\)", 1, "at most {} pixels from the right edge", None),
-    (TRAY, r"winRect\.Top \+ (\d+)\)", 1, "and {} from the top", None),
+    (TRAY, r"winRect\.Right - Scaled\((\d+), dpi\)\) &&", 1, "at most {} pixels from the right edge", None),
+    (TRAY, r"winRect\.Top \+ Scaled\((\d+), dpi\)\);", 1, "and {} from the top", None),
     (TRAY, r"SPOT_RECHECK_SECONDS = (\d+);", 1, "reads it again every {} seconds", "{}초마다 다시 읽습니다"),
     (TRAY, r"HIT_TEST_MS = (\d+);", 1, "Asking costs at most {} ms", "창에 묻는 시간은 {}ms까지입니다"),
     (TRAY, r"HIT_TEST_MS = (\d+);", 1, "no answer in {} ms", "{}ms 안에 답이 없음"),
@@ -29,8 +29,8 @@ NUMBERS = [
     (TRAY, r"_timer\.Interval = (\d+);", 1, "compares two things every {} ms", "도우미는 {}ms마다 두 가지를 견줍니다"),
     (TRAY, r"_timer\.Interval = (\d+);", 1, "looks at the browser's windows every {} ms", "도우미는 {}ms마다 브라우저 창을 살핍니다"),
     (TRAY, r"_retryHookAt = now \+ (\d+)L \* Stopwatch\.Frequency", 1, "tries again every {} seconds", "{}초마다 다시 시도합니다"),
-    (TRAY, r"_lastLeftClickUtc\)\.TotalMilliseconds < (\d+)\)", 1, "within {} ms is ignored", "{}ms가 지나기 전에 다시 누르면"),
-    (TRAY, r"_suppressHideUntilUtc = DateTime\.UtcNow\.AddMilliseconds\((\d+)\)", SECOND, "for the next {} seconds", "{}초 동안 다시 숨기지 않습니다"),
+    (TRAY, r"_lastLeftClick\)\.TotalMilliseconds < (\d+)\)", 1, "within {} ms is ignored", "{}ms가 지나기 전에 다시 누르면"),
+    (TRAY, r"_suppressHideUntil = NativeMethods\.AwakeTime\(\)\.AddMilliseconds\((\d+)\)", SECOND, "for the next {} seconds", "{}초 동안 다시 숨기지 않습니다"),
     (TRAY, r"POLICY_INTERVAL_MS = (\d+);", SECOND, "Measure, every {} seconds", "재기({}초마다)"),
     (TRAY, r"age >= (\d+) \* Stopwatch\.Frequency", 1, "If the answer takes {} seconds", "답이 {}초 걸리거나"),
     (TRAY, r"CloseWaitMs = (\d+);", SECOND, "waits up to {} seconds for the browser to end", "브라우저가 끝나기를 {}초까지 기다립니다"),
@@ -38,7 +38,7 @@ NUMBERS = [
     (TRAY, r"RelaunchSettleMs = (\d+);", SECOND, "waits up to {} seconds for a window that stays", "보일 때까지 {}초까지 기다립니다"),
     (TRAY, r"LAUNCH_SETTLE_MS = (\d+);", SECOND, "waits {} seconds for a window", "창을 {}초 기다립니다"),
     (TRAY, r"RelaunchSettleMs = (\d+);", SECOND, "or {} while the process", "돌고 있으면 {}초까지"),
-    (TRAY, r"PROMPT_WAIT_MS = (\d+);", MINUTE, "waits up to {} minutes", "{}분까지 기다림"),
+    (TRAY, r"PromptWaitMs = (\d+);", MINUTE, "waits up to {} minutes", "{}분까지 기다림"),
     (TRAY, r"COOLDOWN_AFTER_RESTART = TimeSpan\.FromHours\((\d+)\)", 1, "it pauses for {} hour,", "다시 시작한 뒤에는 {}시간"),
     (TRAY, r"BACKOFF_FAILED = TimeSpan\.FromHours\((\d+)\)", 1, "after a failed one for {} hours", "실패한 뒤에는 {}시간 쉽니다"),
     (TRAY, r"RECHECK_PROCESSES_SECONDS = (\d+);", 1, "looks again after {} seconds", "{}초 뒤에 다시 봅니다"),

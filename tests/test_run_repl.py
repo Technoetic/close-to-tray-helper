@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -70,6 +71,25 @@ class Library:
 ctypes.WinDLL = Library
 sys.argv = [sys.argv[1]] + sys.argv[3:]
 runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+# Ctrl+C goes to every process of a console. The first script lets the runner hear it even if the tests themselves
+# were started without; the second one joins the runner's own console and presses the keys there.
+HEARS_CTRL_C = """\
+import ctypes, runpy, sys
+if sys.platform == "win32":
+    ctypes.WinDLL("kernel32").SetConsoleCtrlHandler(None, False)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+PRESS_CTRL_C = """\
+import ctypes, sys
+kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel.FreeConsole()
+if not kernel.AttachConsole(int(sys.argv[1])) or not kernel.SetConsoleCtrlHandler(None, True) \\
+        or not kernel.GenerateConsoleCtrlEvent(0, 0):
+    sys.exit(f"Windows error {ctypes.get_last_error()}")
 """
 
 
@@ -180,11 +200,11 @@ class TestRunRepl(unittest.TestCase):
             env.pop("NODEFAULTCURRENTDIRECTORYINEXEPATH", None)
         return env
 
-    def start(self, args, env, cwd=None, command=None):
+    def start(self, args, env, cwd=None, command=None, flags=0):
         process = subprocess.Popen(
             [sys.executable, *(command or [RUN_REPL]), *map(str, args)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=cwd or self.root,
-            encoding="utf-8", errors="replace",
+            encoding="utf-8", errors="replace", creationflags=flags,
         )
 
         def stop():
@@ -541,6 +561,30 @@ class TestRunRepl(unittest.TestCase):
         link.sendall(b"1")
         _, out, _ = self.assert_result(self.finish(survivor), 7)
         self.assertEqual(out.strip(), b"survived")
+
+    def test_ctrl_c_ends_the_call_and_still_reports_the_folder(self):
+        # The stand-in does not react to Ctrl+C itself, like a program that is busy.
+        listener = self.listener()
+        self.stub(
+            "import signal\n"
+            "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+            "print('first part', flush=True)\n"
+            "connect('parent').recv(1)\n"
+        )
+        runner = self.start([self.script("go")], self.env(port=listener.port), command=["-c", HEARS_CTRL_C, RUN_REPL],
+                            flags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
+        parent = listener.wait_for("parent", runner)
+        self.assertIsNotNone(parent, "the stand-in did not start")
+        if WINDOWS:
+            pressed = subprocess.run([sys.executable, "-c", PRESS_CTRL_C, str(runner.pid)], capture_output=True, text=True)
+            self.assertEqual(pressed.returncode, 0, pressed.stderr)
+        else:
+            runner.send_signal(signal.SIGINT)
+        _, out, err = self.assert_result(self.finish(runner), 130)
+        self.assertIn(b"first part", out)
+        self.assertIn(b"interrupted", err)
+        self.assertNotIn(b"Traceback", err)
+        self.assert_ended(parent, "the interrupted call")
 
     @unittest.skipUnless(WINDOWS, "Windows job lifetime")
     def test_waits_for_successful_child_after_cmd_shim_exits(self):

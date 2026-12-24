@@ -220,8 +220,10 @@ function Add-AutoRestart([string] $Json) {
 # v0.5.0. Someone who relied on the old default keeps it as a stored choice.
 function Save-OldRestartDefault($Plan) {
     $script = $Plan.Files | Where-Object { $_.Name -eq 'close-to-tray.ps1' }
-    if (!$script.Before -or $script.Before -eq $script.After -or
-        [IO.File]::ReadAllText($script.Path) -cnotmatch '(?m)^\s*autoRestart = \$true\s*$') { return }
+    # A list without its script: a virus scanner, for example, took the file away.
+    $unknown = !$script.Before -and $Plan.Old
+    if (!$unknown -and (!$script.Before -or $script.Before -eq $script.After -or
+        [IO.File]::ReadAllText($script.Path) -cnotmatch '(?m)^\s*autoRestart = \$true\s*$')) { return }
 
     $prefs = [IO.Path]::Combine($env:LOCALAPPDATA, 'CloseToTrayHelper\prefs.json')
     $folder = [IO.Path]::GetDirectoryName($prefs)
@@ -249,6 +251,10 @@ function Save-OldRestartDefault($Plan) {
             Write-Host "Automatic restart is now off by default; left the unreadable preferences alone: $prefs"
             return
         }
+    }
+    if ($unknown) {
+        Write-Host 'Automatic restart is off now: the old close-to-tray.ps1 is missing, so nothing shows whether it was on. You can switch it on in the tray menu.'
+        return
     }
     Remove-StagingFiles $prefs $folder
     Publish-File $prefs $before $null $null $json $folder
@@ -309,6 +315,16 @@ try {
     $record = @($recorded)
     $notes = @()
     $skillPlans = @()
+    if ($skipSkillInstall -and $installed.State -and $installed.State.format -clike '*/1') {
+        # The list of that version names no skills, and the new one is only right about skills that this run installs.
+        try {
+            $old = @(Get-SkillTargets @(Resolve-DefaultSkillDirs $true) |
+                Where-Object { Test-Path -LiteralPath (Join-Path $_ $manifestName) -PathType Leaf })
+            if ($old.Count) {
+                $notes += "The uninstaller will leave these skills of the older version behind unless you run install.cmd once without -AppOnly: $($old -join ', ')"
+            }
+        } catch { Write-Verbose "Did not look for older skills: $($_.Exception.Message)" }
+    }
     if (!$skipSkillInstall) {
         $candidates = @($skillTargets)
         if (!$explicit) { $candidates += @($recorded | Where-Object { $_ -notin $skillTargets }) }
@@ -416,7 +432,14 @@ try {
         if ($stopped) { Write-Host 'Restarted Close to Tray Helper with the updated files.' }
         else { Write-Host 'Started Close to Tray Helper.' }
     } elseif (Test-HelperRunning) {
-        Write-Host 'Notice: Close to Tray Helper is currently running; restart it to load the updated files.'
+        # The files are in place. A helper that cannot be identified is no reason to fail now.
+        $helper = $null
+        try { $helper = Get-HelperListener $app } catch { Write-Verbose $_.Exception.Message }
+        if ($helper -and !$helper.IsOwn) {
+            Write-Host "Notice: the helper that is currently running belongs to another folder. End it in its tray menu before you start this one: $($helper.Script)"
+        } else {
+            Write-Host 'Notice: Close to Tray Helper is currently running. To load the installed files, run install.cmd -Restart, or end it in its tray menu and start it again.'
+        }
     }
 
     foreach ($plan in $skillPlans) { Write-Host "Installed skill: $($plan.Dir)" }
@@ -429,6 +452,8 @@ try {
     Write-Host ('Launch the tray helper: wscript.exe "{0}"' -f (Join-Path $app 'close-to-tray-launch.vbs'))
 } catch {
     [Console]::Error.WriteLine("Installation failed: " + $_.Exception.Message)
+    $advice = Get-Advice $_.Exception.Message
+    if ($advice) { [Console]::Error.WriteLine($advice) }
     if ($stopped -and !(Test-HelperRunning)) { [Console]::Error.WriteLine('The helper was stopped and is not running now. Start it again yourself.') }
     exit 1
 } finally {

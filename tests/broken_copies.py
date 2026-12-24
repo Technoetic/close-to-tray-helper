@@ -7,6 +7,9 @@ changing what it does: there everything has to pass, which shows that the tests 
     python tests/broken_copies.py              all entries
     python tests/broken_copies.py x- restart-  only entries whose name starts with one of these
     python tests/broken_copies.py --part 2/3   every third entry, for running in several jobs
+    python tests/broken_copies.py --screen     the entries of ON_SCREEN, with a real mouse and a real taskbar
+
+--screen needs CLOSE_TO_TRAY_DESKTOP=1 and a desktop that nobody uses; see test_desktop.py.
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ TRAY = "close-to-tray.ps1"
 INSTALL = "install.ps1"
 UNINSTALL = "uninstall.ps1"
 RUNNER = ".agents/skills/aside-repl/scripts/run_repl.py"
+LAUNCHER = "close-to-tray-launch.vbs"
 AT_ONCE = int(os.environ.get("BROKEN_COPIES_AT_ONCE", "3"))
 NO_RESULT = "no result for this case"
 
@@ -35,6 +39,10 @@ SETTINGS = ["test_close_to_tray.TestCloseToTray.test_every_setting_is_handed_ove
 OPTIONS = ["test_close_to_tray.TestCloseToTray.test_unknown_options_and_stray_words_are_errors"]
 KEPT = ["test_close_to_tray.TestCloseToTray.test_self_test_and_options_that_are_kept"]
 RELEASE = "tools/build_release_zip.py"
+
+
+def script(*names: str) -> list[str]:
+    return ["test_close_to_tray.TestCloseToTray.test_" + name for name in names]
 
 
 def cases(*names: str) -> list[str]:
@@ -47,6 +55,10 @@ def install(*names: str) -> list[str]:
 
 def runner(*names: str) -> list[str]:
     return ["test_run_repl.TestRunRepl.test_" + name for name in names]
+
+
+def screen(*names: str) -> list[str]:
+    return ["test_desktop.DesktopTests.test_" + name for name in names]
 
 
 def documents(*names: str) -> list[str]:
@@ -63,6 +75,10 @@ AUTOMATIC = "Automatic_restart_needs_every_condition"
 SEVERAL = "Two_windows_are_hidden_opened_and_given_back_together"
 OTHERS = "Menus_dialogs_and_other_windows_do_not_count"
 NO_EXIT = "Browser_that_did_not_end_is_not_restarted_automatically_again"
+RENAMED = "Browser_is_known_although_its_file_was_renamed"
+UNREADABLE = "Settings_that_cannot_be_read_are_told_and_kept"
+TITLE = "Taskbar_button_is_removed_again_for_a_new_title_and_now_and_then"
+MENU = "Menu_offers_only_what_is_possible"
 
 # (name, file, text to replace, replacement, tests that must fail, what the user would notice)
 BROKEN = [
@@ -72,7 +88,7 @@ BROKEN = [
     ("x-swallowed-but-not-hidden", TRAY, "            ApplyHide(hwnd, _mode);\n            UpdateTooltip(true);\n", "            UpdateTooltip(true);\n",
      cases(X), "the X does nothing at all"),
     ("x-half-a-click", TRAY, "AddMilliseconds(2000)", "AddMilliseconds(-1)", cases(X), "the browser gets half of the click"),
-    ("x-corner-too-small", TRAY, "pt.X >= (winRect.Right - 160)", "pt.X >= (winRect.Right - 16)", cases(X), "the X closes the browser"),
+    ("x-corner-too-small", TRAY, "pt.X >= (winRect.Right - Scaled(160, dpi))", "pt.X >= (winRect.Right - 16)", cases(X), "the X closes the browser"),
     ("x-any-click-counts", TRAY, "return answer.Value == NativeMethods.HTCLOSE;", "return true;",
      TABLE + cases("Click_beside_the_X_is_let_through"), "clicks near the X hide the window"),
     ("x-waits-for-a-busy-browser", TRAY, "HIT_TEST_MS = 40;", "HIT_TEST_MS = 4000;",
@@ -87,13 +103,24 @@ BROKEN = [
      cases(OTHERS), "the X closes the browser while one of its dialogs is open"),
     ("x-every-class-counts", TRAY, '            if (cn != "Chrome_WidgetWin_1" && cn != "WinUIDesktopWin32WindowClass") return false;\n', "",
      cases(OTHERS), "the X closes the browser because of a window that is none of its pages"),
-    ("icon-second-click-undoes-the-first", TRAY, "            if ((now - _lastLeftClickUtc).TotalMilliseconds < 400) return;\n", "",
+    ("icon-second-click-undoes-the-first", TRAY, "            if ((now - _lastLeftClick).TotalMilliseconds < 400) return;\n", "",
      cases("Second_click_right_after_the_first_does_not_undo_it"), "two quick clicks seem to do nothing"),
     ("icon-right-click-hides", TRAY, "            if (e.Button != MouseButtons.Left) return;\n", "",
      cases("Right_click_on_the_icon_only_opens_the_menu"), "opening the menu hides the browser"),
     ("icon-hides-instead-of-showing", TRAY,
      "            if (_hidden.Count > 0)\n            {\n                ShowAllAsideWindows();\n",
      "            if (_hidden.Count > 0)\n            {\n                HideAllAsideWindows();\n", cases(X), "a click on the icon never brings the window back"),
+    ("icon-never-appears", TRAY, "            _tray.Visible = true;\n", "", cases("Icon_and_its_messages_reach_the_taskbar"),
+     "a hidden window has no icon that brings it back"),
+    ("icon-says-nothing", TRAY, "=> tray.ShowBalloonTip(10000, title, message, icon);", "=> { };",
+     cases("Icon_and_its_messages_reach_the_taskbar"), "no message of the helper is ever seen"),
+    ("menu-shows-a-browser-that-does-not-run", TRAY, "            _miShow.Enabled = running;\n", "", cases(MENU), "Show can be chosen and does nothing"),
+    ("menu-starts-a-second-browser", TRAY, "            _miStart.Enabled = !running && !_launchingAside && !LaunchSettling(false);\n", "",
+     cases(MENU), "Start can be chosen while the browser runs"),
+    ("x-ignores-display-scaling", TRAY, "            return dpi <= 96 ? pixels : (int)(pixels * (long)dpi / 96);\n", "            return pixels;\n",
+     TABLE, "the X closes the browser on a screen with 250 % scaling"),
+    ("x-blurred-coordinates", TRAY, "    [CloseToTrayHelper.NativeMethods]::TryEnablePerMonitorDpi()\n", "",
+     script("program_starts_from_its_launcher_and_ends"), "the X closes the browser on a second screen with another scaling"),
     ("hook-loss-not-shown", TRAY, "if (failed && !_hookUnavailable) ShowBalloon(HOOK_WARNING);", "",
      cases("Lost_mouse_hook_is_shown_and_tried_again"), "the X closes the browser without a warning"),
     # Hiding, showing, ending
@@ -122,6 +149,25 @@ BROKEN = [
      cases("Hide_window_mode_keeps_a_maximized_window_maximized"), "a maximized window comes back small"),
     ("no-mark-on-hidden-windows", TRAY, "                NativeMethods.SetProp(hwnd, HIDDEN_PROP, new IntPtr(1));\n", "",
      cases("Window_hidden_by_a_helper_that_was_killed_is_found_again"), "after a crash of the helper the window is lost"),
+    ("mark-off-too-early", TRAY, "            if (!NativeMethods.IsWindow(hwnd)) return;\n            bool invisible =",
+     "            if (!NativeMethods.IsWindow(hwnd)) return;\n            NativeMethods.RemoveProp(hwnd, HIDDEN_PROP);\n            bool invisible =",
+     cases("Icon_clicked_again_while_the_browser_is_busy_starts_nothing"), "the second click on a busy browser starts another one"),
+    ("mark-never-off", TRAY, "                if (visible && !full) NativeMethods.RemoveProp(h, HIDDEN_PROP);\n", "",
+     cases("Window_that_the_browser_hides_itself_is_left_alone"), "shows a window that the browser itself has put away"),
+    ("button-back-with-a-new-title", TRAY, "if (!entry.Settled || shellChanged || curTitle != entry.LastTitle\n", "if (!entry.Settled || shellChanged\n",
+     cases(TITLE), "the taskbar button returns when the page changes its title"),
+    ("button-back-after-a-while", TRAY, "\n                                || (now - entry.LastEnforced).TotalMilliseconds >= 1500)", ")", cases(TITLE),
+     "a taskbar button that Windows brings back stays"),
+    ("window-brought-back-hides-again", TRAY, "                        entry.Settled = true;\n", "", cases("Window_the_user_brings_back_stays_open"),
+     "a window that the user opens from the taskbar disappears again"),
+    ("processes-opened-on-every-pass", TRAY,
+     "                _recheckProcessesAt = tick + (long)RECHECK_PROCESSES_SECONDS * Stopwatch.Frequency;\n", "",
+     cases("Processes_are_opened_once_and_not_on_every_pass"), "the helper uses ten times as much processor time"),
+    ("browser-lost-after-its-update", TRAY,
+     "                    if (NativeMethods.ProcessStartUtc(known.Key) == known.Value.Started) _pidCache[known.Key] = KIND_BROWSER;\n", "",
+     cases(RENAMED), "after an update of the browser the icon starts a second one"),
+    ("browser-mistaken-by-its-number", TRAY, "if (NativeMethods.ProcessStartUtc(known.Key) == known.Value.Started) ", "", cases(RENAMED),
+     "takes another program for the browser"),
     ("explorer-restart-ignored", TRAY, "                _onTaskbarCreated();\n", "", cases("Explorer_restart_removes_the_button_again_at_once"),
      "after Explorer restarts the button is back"),
     ("waits-for-a-hung-browser", TRAY,
@@ -139,6 +185,8 @@ BROKEN = [
      "the folder of the helper cannot be removed while the browser runs"),
     ("start-welcome-promises-too-much", TRAY, "ShowBalloon(_closeToTray ? BALLOON_WELCOME : BALLOON_WELCOME_MINIMIZE,", "ShowBalloon(BALLOON_WELCOME,",
      cases("First_start_says_where_the_icon_is_and_only_once"), "says that the X hides the window although that is switched off"),
+    ("start-click-forgotten", TRAY, "                if (show) _showAfterLaunch = true;\n", "",
+     cases("Browser_started_into_the_tray_stays_there_until_the_icon_is_clicked"), "a click on the icon while the browser starts has no effect"),
     ("start-failure-not-told", TRAY, "                    AddSignal(SIGNAL_BALLOON_START_FAILED);\n", "",
      cases("Failed_start_is_told_and_can_be_tried_again"), "nothing happens and nobody says why"),
     # Restarting the browser
@@ -186,6 +234,27 @@ BROKEN = [
     ("restart-end-of-options-ignored", TRAY, '                if (argument == "--") break;\n', "", TABLE, "a page or file name becomes an option of the browser"),
     ("restart-click-forgotten", TRAY, "                            if (_showAfterRestart) AddSignal(SIGNAL_SHOW_WINDOW);\n", "",
      cases("Icon_clicked_during_a_restart_opens_a_window_that_comes_up_minimized"), "a click on the icon during a restart has no effect"),
+    ("restart-click-starts-another-browser", TRAY,
+     "            if (_restarting || RelaunchSettling())\n            {\n                // A restart is opening",
+     "            if (_cleanedUp)\n            {\n                // A restart is opening",
+     cases("Icon_clicked_during_a_restart_leaves_the_window_open"), "a click on the icon during a restart opens a second browser"),
+    ("restart-remembers-an-old-click", TRAY, "            _showAfterRestart = false;\n            _rehideCounts.Clear();\n", "            _rehideCounts.Clear();\n",
+     cases("Click_during_one_restart_does_not_change_the_next"), "after one click the window pops up at every automatic restart"),
+    ("restart-minimizes-without-end", TRAY, "                        if (done < 2)\n", "                        if (done < 2000)\n",
+     cases("Window_brought_back_after_a_restart_stays_open"), "the window cannot be opened from the taskbar after a restart"),
+    ("restart-takes-no-answer-for-a-yes", TRAY, "                    if (answer == PROMPT_STILL_OPEN)\n",
+     "                    if (answer == PROMPT_STILL_OPEN && _cleanedUp)\n", cases("Page_that_goes_on_asking_is_left_alone"),
+     "starts another browser over the one that still asks"),
+    ("restart-during-a-sign-out", TRAY, "            SystemEvents.SessionEnding += OnSessionEnding;\n", "",
+     cases("Browser_waits_until_Windows_has_decided_about_a_sign_out"), "opens the browser while Windows closes it"),
+    ("restart-old-file-name", TRAY, "                string path = BrowserPath(mainPid);\n",
+     "                string path = NativeMethods.ImagePath(mainPid);\n", cases(RENAMED), "after an update of the browser the old version is started"),
+    ("restart-refusal-not-told", TRAY, '                else if (decision == "not-running") ShowBalloon(BALLOON_NOT_RUNNING);\n', "",
+     cases("Restart_that_cannot_happen_says_why"), "Restart the browser now does nothing and nobody says why"),
+    ("restart-memory-not-told", TRAY, "                ShowBalloon(BALLOON_HIGH);\n", "", cases("Memory_far_over_the_limit_is_told_once_an_hour"),
+     "nobody says that memory runs out while automatic restart is off"),
+    ("restart-memory-told-every-minute", TRAY, "                _lastBalloonUtc = now;\n", "", cases("Memory_far_over_the_limit_is_told_once_an_hour"),
+     "the same message every minute"),
     ("restart-exit-leaves-it-closed", TRAY, "            if (_restartCritical)\n            {\n                // The browser is closed",
      "            if (_restartCritical && _cleanedUp)\n            {\n                // The browser is closed",
      cases("Exit_during_a_restart_waits_until_the_browser_is_back"), "ending the helper leaves the browser closed"),
@@ -208,6 +277,31 @@ BROKEN = [
      "waits for the wrong number of minutes"),
     ("setting-save-failure-not-told", TRAY, "                if (tell) ShowBalloon(BALLOON_SAVE_FAILED);\n", "",
      cases("Setting_that_cannot_be_saved_is_told"), "a choice is lost without a word"),
+    ("setting-close-only-one-way", TRAY, "            _closeToTray = !_closeToTray;\n", "            _closeToTray = false;\n",
+     cases("Turned_off_the_X_closes_as_usual"), "hiding with the X can be switched off, but not on again"),
+    ("setting-restart-only-one-way", TRAY, "            _autoRestart = !_autoRestart;\n", "            _autoRestart = false;\n",
+     cases("Automatic_restart_stays_off_when_it_is_off"), "automatic restart cannot be switched on"),
+    ("setting-language-always-korean", TRAY, "            else Korean = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == \"ko\";\n",
+     "            else Korean = true;\n", cases("Language_follows_Windows_unless_one_is_chosen"), "an English Windows gets a Korean menu"),
+    ("settings-lost-over-a-comma", TRAY, "            if (_prefsUnreadable && !tell) return;\n", "", cases(UNREADABLE),
+     "one wrong comma in the file costs every other choice"),
+    ("settings-no-copy-of-the-old-file", TRAY, '_prefsUnreadable ? _prefsPath + ".bad" : null', "null", cases(UNREADABLE),
+     "one wrong comma in the file costs every other choice"),
+    ("settings-unreadable-not-told", TRAY, "            if (_prefsUnreadable)\n", "            if (_prefsUnreadable && _cleanedUp)\n", cases(UNREADABLE),
+     "the defaults apply and nobody says why"),
+    ("settings-lost-over-an-option", TRAY, "    if ($changed -and !$prefs.unreadable) {\n", "    if ($changed) {\n", KEPT,
+     "a start with an option costs every choice in a file with one wrong comma"),
+    ("settings-unreadable-not-noticed", TRAY, "            $prefs.unreadable = $true\n", "", script("settings_file_that_cannot_be_read_is_noticed"),
+     "the defaults apply and nobody says why"),
+    ("settings-in-use-given-up", TRAY, "if ($try -ge 10 -or ", "if ($try -ge 1 -or ", script("settings_file_in_use_is_read_a_moment_later"),
+     "the defaults apply because a backup had the file open for a moment"),
+    ("setting-start-script-forgotten", TRAY, "    $settings.AsideUpScript = $AsideUpScript\n", "", script("every_path_is_handed_over"),
+     "the own start script is never used"),
+    ("setting-shortcut-folder-forgotten", TRAY, "    $settings.StartupDir = $StartupDir\n", "", script("every_path_is_handed_over"),
+     "the shortcut is made in another folder than the one that was asked for"),
+    ("option-of-a-second-start-not-told", TRAY,
+     "    if ($ignored.Count) { [void][CloseToTrayHelper.AsideIpc]::SendCommand([CloseToTrayHelper.TrayIpcCommand]::OptionsNotUsed) }\n", "    if ($ignored.Count) { }\n",
+     script("commands_and_second_starts_reach_the_running_helper"), "an option has no effect and nobody says so"),
     ("option-misspelled-is-ignored", TRAY, "[CmdletBinding(PositionalBinding = $false)]\n", "", OPTIONS, "-Quit starts a helper instead of ending one"),
     ("option-mode-not-kept", TRAY, "if ($Mode) { $prefs.mode = $Mode; $changed = $true }", "if ($Mode) { $prefs.mode = $Mode }", KEPT,
      "the choice is gone after the next start"),
@@ -243,7 +337,7 @@ BROKEN = [
     ("uninstall-stops-at-a-folder-in-use", UNINSTALL,
      '                Write-Host "Left an empty folder that another program is using. Delete it later: $Dir"\n', '                throw "in use: $Dir"\n',
      install("uninstall_goes_on_when_a_program_works_in_the_folder"), "the settings stay and the uninstaller says that it failed"),
-    ("uninstall-deletes-settings-to-keep", UNINSTALL, "        if (-not $KeepPrefs.IsPresent -and (Test-Path", "        if ((Test-Path",
+    ("uninstall-deletes-settings-to-keep", UNINSTALL, "            if ($KeepPrefs.IsPresent -or !(Test-Path", "            if (!(Test-Path",
      install("uninstall_keeps_the_settings_when_asked"), "-KeepPrefs has no effect"),
     ("uninstall-leaves-the-shortcut", UNINSTALL, "        Invoke-FileOperation 'remove' $shortcut { Remove-Item -LiteralPath $shortcut -Force }\n", "",
      install("uninstall_self_deletes_preserves_user_files_and_guards_edits"), "Windows reports a missing file at every sign-in"),
@@ -253,10 +347,38 @@ BROKEN = [
      documents("numbers_in_the_behaviour_documents"), "an update fails while the browser restarts"),
     ("install-starts-the-wrong-file", INSTALL, "        $vbs = Join-Path $app 'close-to-tray-launch.vbs'\n", "        $vbs = Join-Path $app 'close-to-tray.vbs'\n",
      install("restart_replaces_a_running_helper", "restart_starts_a_helper_when_none_runs"), "no helper runs after an update with -Restart"),
+    ("launcher-without-permission", LAUNCHER, " -NoProfile -ExecutionPolicy Bypass -STA", " -NoProfile -STA",
+     script("program_starts_from_its_launcher_and_ends") + install("launcher_ignores_a_foreign_module_path"), "nothing starts on a new Windows"),
+    ("install-without-permission", "install.cmd", " -NoProfile -ExecutionPolicy Bypass -File", " -NoProfile -File",
+     install("entry_points_survive_a_foreign_module_path"), "nothing can be installed on a new Windows"),
+    ("uninstall-without-permission", "uninstall.cmd",
+     '\n(goto) 2>nul & "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass',
+     '\n(goto) 2>nul & "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile',
+     install("entry_points_survive_a_foreign_module_path"), "nothing can be uninstalled on a new Windows"),
+    ("install-silent-about-a-lost-choice", INSTALL, "    $unknown = !$script.Before -and $Plan.Old\n", "    $unknown = $false\n",
+     install("missing_old_script_is_no_reason_to_be_silent_about_automatic_restart"), "automatic restart is off after the update and nobody says so"),
+    ("install-names-the-wrong-helper", INSTALL, "        if ($helper -and !$helper.IsOwn) {\n            Write-Host \"Notice:", "        if ($false) {\n            Write-Host \"Notice:",
+     install("helper_from_another_folder_is_left_alone"), "advises -Restart, which then fails"),
+    ("install-fails-over-an-unknown-helper", INSTALL, "        try { $helper = Get-HelperListener $app } catch { Write-Verbose $_.Exception.Message }\n",
+     "        $helper = Get-HelperListener $app\n", install("unverifiable_helper_is_never_signalled"), "a finished installation is reported as failed"),
+    ("install-silent-about-old-skills", INSTALL, "            if ($old.Count) {\n", "            if ($false) {\n",
+     install("app_only_update_of_an_old_version_names_the_skills_it_leaves_behind"), "the skills stay after the helper was uninstalled"),
+    ("install-error-without-advice", INSTALL, "    if ($advice) { [Console]::Error.WriteLine($advice) }\n", "",
+     install("errors_that_only_the_user_can_solve_say_what_to_do"), "an error names a problem and no way out"),
+    ("uninstall-error-without-advice", UNINSTALL, "    if ($advice) { [Console]::Error.WriteLine($advice) }\n", "",
+     install("errors_that_only_the_user_can_solve_say_what_to_do"), "an error names a problem and no way out"),
+    ("uninstall-error-names-no-file", UNINSTALL, "            return Invoke-FileOperation 'read' $Path {\n", "            return & {\n",
+     install("error_names_a_file_that_is_locked"), "nobody knows which file another program has locked"),
+    ("uninstall-leaves-copies-of-the-settings", UNINSTALL, '        foreach ($file in $prefsFile, "$prefsFile.new", "$prefsFile.bad") {\n',
+     "        foreach ($file in $prefsFile) {\n", install("uninstall_keeps_the_settings_when_asked"), "files and a folder stay behind"),
     ("release-with-a-stray-file", RELEASE, '    "SECURITY.md",\n', '    "SECURITY.md",\n    "tests/broken_copies.py",\n',
      release("deterministic_slim_release_zip_and_sha256sums"), "a file that nobody meant to publish is in the ZIP"),
-    ("release-of-uncommitted-files", RELEASE, "    if changed:\n", "    if False:\n", release("build_for_a_tag_takes_committed_files_only"),
+    ("release-of-uncommitted-files", RELEASE, "        if changed:\n", "        if False:\n", release("build_for_a_tag_takes_only_what_the_tag_names"),
      "the ZIP holds something else than its tag"),
+    ("release-of-another-commit", RELEASE, "        if names_another_commit(REPO_ROOT, args.tag):\n", "        if False:\n",
+     release("build_for_a_tag_takes_only_what_the_tag_names"), "the ZIP holds something else than its tag"),
+    ("release-with-another-python", RELEASE, "        if sys.version_info[:2] != RELEASE_PYTHON:\n", "        if False:\n",
+     release("build_for_a_tag_takes_only_what_the_tag_names"), "nobody can build the same ZIP again"),
     # Runner of the skill
     ("runner-starts-a-planted-program", RUNNER, "        if not absolute:\n            continue\n", "",
      runner("current_folder_and_relative_path_entries_are_not_searched"), "starts an aside.cmd that lies in a downloaded folder"),
@@ -270,10 +392,27 @@ BROKEN = [
      documents("defaults_that_the_text_repeats"), "an agent waits for hours for a script that hangs"),
     ("runner-timeout-looks-fine", RUNNER, "            timed_out = True\n            exit_code = 124\n", "            timed_out = True\n            exit_code = 0\n",
      runner("timeout_enforced_with_exit_124"), "a call that ran out of time is reported as done"),
+    ("runner-ctrl-c-hides-the-results", RUNNER,
+     '        except KeyboardInterrupt:\n            err.write(b"Aside REPL was interrupted.\\n")\n            exit_code = 130\n', "",
+     runner("ctrl_c_ends_the_call_and_still_reports_the_folder"), "Ctrl+C ends in a long error of Python and no result"),
     ("runner-does-not-wait-for-the-output", RUNNER, "                wait_for_tree(deadline)\n", "",
      runner("waits_for_successful_child_after_cmd_shim_exits"), "the end of the output is missing"),
     ("runner-killed-leaves-the-script", RUNNER, "limits = ExtendedLimits(flags=0x2000)", "limits = ExtendedLimits(flags=0)",
      runner("killing_only_the_runner_ends_the_cli_and_its_child"), "a script goes on although its caller is gone"),
+]
+
+# The controller tests have stand-ins for the mouse and the taskbar, so they cannot see these.
+ON_SCREEN = [
+    ("screen-hook-stays-lost", TRAY, "            _silentMoves = 0;\n            UninstallHook();\n            EnsureHook();\n            return true;\n",
+     "            _silentMoves = 0;\n            return true;\n",
+     screen("17_close_button_works_again_after_windows_dropped_the_mouse_hook"), "after Windows dropped the hook the X closes the browser"),
+    ("screen-button-stays", TRAY, "try { return _list.DeleteTab(hwnd) == 0; } catch { return false; }", "return true;",
+     screen("02_minimize_button_removes_the_taskbar_button"), "a minimized browser stays in the taskbar"),
+    ("screen-clock-set-back", TRAY, "            return new DateTime(TimeSpan.TicksPerDay + passed);\n", "            return DateTime.UtcNow;\n",
+     screen("23_tray_goes_on_after_the_clock_was_set_back"), "nothing goes to the tray until the clock has caught up"),
+    ("screen-full-screen-unnoticed", TRAY, "                return SHQueryUserNotificationState(out state) == 0 && IsFullScreenState(state);\n",
+     "                return SHQueryUserNotificationState(out state) != 0 && IsFullScreenState(state);\n",
+     screen("22_full_screen_program_is_recognized"), "the browser restarts during a presentation"),
 ]
 
 SAME_BEHAVIOUR = [
@@ -286,7 +425,7 @@ SAME_BEHAVIOUR = [
 
 def run(entry: tuple) -> tuple[str, bool, str, float]:
     name, file, old, new, tests, effect = entry
-    broken = entry in BROKEN
+    broken = entry not in SAME_BEHAVIOUR
     started = time.monotonic()
     with separate_desktop.scratch_folder() as folder:
         copy = folder / "copy"
@@ -311,7 +450,7 @@ def run(entry: tuple) -> tuple[str, bool, str, float]:
             output = done.stdout + done.stderr
             failed = re.findall(r"^FAIL: (\S+)", output, re.M)
             errors = re.findall(r"^ERROR: (\S+)", output, re.M)
-            reasons = re.findall(r"^AssertionError: (?:False is not true : )?(.+)", output, re.M)
+            reasons = re.findall(r"^(?:AssertionError|desktop\.DesktopError): (?:False is not true : )?(.+)", output, re.M)
             if not broken:
                 ok = ok and done.returncode == 0
                 notes.append(f"{test}: " + ("passed" if done.returncode == 0 else "FAILED\n" + output[-2500:]))
@@ -327,7 +466,13 @@ def run(entry: tuple) -> tuple[str, bool, str, float]:
 
 
 def main(arguments: list[str]) -> int:
-    entries = BROKEN + SAME_BEHAVIOUR
+    entries, at_once = BROKEN + SAME_BEHAVIOUR, AT_ONCE
+    if "--screen" in arguments:
+        if os.environ.get("CLOSE_TO_TRAY_DESKTOP") != "1":
+            print("--screen moves the mouse and changes the clock: set CLOSE_TO_TRAY_DESKTOP=1 on a desktop that nobody uses")
+            return 2
+        arguments.remove("--screen")
+        entries, at_once = ON_SCREEN, 1
     if "--part" in arguments:
         at = arguments.index("--part")
         part, parts = map(int, arguments[at + 1].split("/"))
@@ -336,7 +481,7 @@ def main(arguments: list[str]) -> int:
     if arguments:
         entries = [entry for entry in entries if entry[0].startswith(tuple(arguments))]
     bad = 0
-    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+    with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
         for name, ok, note, seconds in pool.map(run, entries):
             bad += not ok
             print(f"{'ok  ' if ok else 'BAD '} {name} ({seconds:.0f} s)\n      {note}", flush=True)

@@ -1,8 +1,8 @@
 """Build a deterministic slim Windows release ZIP and SHA256SUMS.txt.
 
 The version comes from $HelperVersion in close-to-tray.ps1. The same commit gives the same bytes with Python 3.12;
-another Python version can bring another zlib, which may compress to other bytes. With --tag the files have to be
-committed, so that a release holds what its tag names.
+another Python version can bring another zlib, which may compress to other bytes. With --tag the build therefore
+wants that version, committed files, and a tag that is new or names this commit: a release holds what its tag names.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROJECT = "Technoetic/close-to-tray-helper"
+RELEASE_PYTHON = (3, 12)
 
 RELEASE_FILES = (
     "install.cmd",
@@ -49,6 +50,15 @@ def uncommitted_files(repo: Path) -> list[str]:
     """The release files that differ from the last commit."""
     lines = subprocess.check_output(["git", "-C", str(repo), "status", "--porcelain", "--", *RELEASE_FILES], text=True)
     return [line[3:] for line in lines.splitlines()]
+
+
+def names_another_commit(repo: Path, tag: str) -> bool:
+    """The tag exists and does not name the commit that is checked out."""
+    def commit(name: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"],
+                              capture_output=True, text=True).stdout.strip()
+
+    return commit(f"refs/tags/{tag}") not in ("", commit("HEAD"))
 
 
 def online_links(text: str, version: str) -> str:
@@ -114,11 +124,16 @@ def main(argv=None) -> int:
     parser.add_argument("--tag", help="Release tag; the build stops when it does not match the version of the script")
     parser.add_argument("--out", type=Path, required=True, help="Output directory")
     args = parser.parse_args(argv)
-    if args.tag and args.tag != f"v{helper_version()}":
-        parser.error(f"the tag {args.tag} does not match version {helper_version()} in close-to-tray.ps1")
-    changed = uncommitted_files(REPO_ROOT) if args.tag else []
-    if changed:
-        parser.error(f"commit these files first: {', '.join(changed)}")
+    if args.tag:
+        if args.tag != f"v{helper_version()}":
+            parser.error(f"the tag {args.tag} does not match version {helper_version()} in close-to-tray.ps1")
+        if sys.version_info[:2] != RELEASE_PYTHON:
+            parser.error("use Python %d.%d for a release: another version can compress to other bytes" % RELEASE_PYTHON)
+        changed = uncommitted_files(REPO_ROOT)
+        if changed:
+            parser.error(f"commit these files first: {', '.join(changed)}")
+        if names_another_commit(REPO_ROOT, args.tag):
+            parser.error(f"{args.tag} already names another commit: check that one out, or choose a new version")
     zip_path, sums_path, digest = build_release_bundle(args.out)
     print(f"Built {zip_path.name} ({zip_path.stat().st_size} bytes, sha256={digest})")
     print(f"Wrote {sums_path.name}")

@@ -405,6 +405,32 @@ class Suspended:
         kernel32.CloseHandle(self._handle)
 
 
+class ClockMoved:
+    """Sets the clock of Windows forward or back for the length of a with block."""
+
+    def __init__(self, hours: int):
+        self._hours = hours
+
+    def _shift(self) -> float:
+        return (time.time() - self._clock) - (time.monotonic() - self._passed)
+
+    def _move(self, hours: int) -> None:
+        subprocess.run([POWERSHELL, "-NoProfile", "-Command", f"$null = Set-Date (Get-Date).AddHours({hours})"],
+                       capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+
+    def __enter__(self):
+        self._clock, self._passed = time.time(), time.monotonic()
+        self._move(self._hours)
+        if abs(self._shift() - self._hours * 3600) > 60:
+            raise Inconclusive("the clock could not be set")
+
+    def __exit__(self, kind, *_):
+        if abs(self._shift() - self._hours * 3600) < 60:
+            self._move(-self._hours)
+        elif kind is None:  # Windows got the right time from the network meanwhile
+            raise Inconclusive("the clock did not stay where the test put it")
+
+
 def remove_mouse_hooks(handles: int = 8192, uses: int = 1024) -> int:
     """Removes the mouse hooks of other processes the way Windows does it: their owners are not told.
 

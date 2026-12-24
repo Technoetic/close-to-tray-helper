@@ -79,7 +79,8 @@ def batch_problem(executable, code, others):
 # Starting the CLI first and assigning it afterwards races short-lived .cmd shims.
 # JSON goes over stdin, so the extra process does not expand the command line.
 _LAUNCHER = """
-import json, subprocess, sys
+import json, signal, subprocess, sys
+signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C reaches the parent, too, and that ends the whole job.
 payload = sys.stdin.buffer.read()
 if not payload:
     sys.exit(1)
@@ -175,10 +176,12 @@ def _windows_run(command, out, err, timeout):
                 raise error
             try:
                 deadline = time.monotonic() + timeout
-                process.communicate(json.dumps(command).encode("ascii"), timeout=timeout)
-                # A successful shim may have left a writer holding both files.
+                process.stdin.write(json.dumps(command).encode("ascii"))
+                process.stdin.close()
+                # Not process.wait(): on Windows Ctrl+C would not end that. And a
+                # successful shim may have left a writer holding both files.
                 wait_for_tree(deadline)
-                return process.returncode
+                return process.wait()
             except BaseException:
                 # This unnamed job contains only the launcher and its descendants.
                 if not terminate(job, 124):
@@ -290,6 +293,9 @@ def main(argv=None):
             err.write(f"Aside REPL timed out after {args.timeout:g}s.\n".encode("utf-8"))
             timed_out = True
             exit_code = 124
+        except KeyboardInterrupt:
+            err.write(b"Aside REPL was interrupted.\n")
+            exit_code = 130
         except OSError as error:
             err.write(f"Cannot launch Aside CLI: {error}\n".encode("utf-8"))
             exit_code = 1

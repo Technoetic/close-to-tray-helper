@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,12 +41,12 @@ def _run_ps(args: list[str], timeout: int = 60, env: dict[str, str] | None = Non
     )
 
 
-def _with_own_names(folder: pathlib.Path) -> tuple[pathlib.Path, str]:
+def _with_own_names(folder: pathlib.Path, own: str = "") -> tuple[pathlib.Path, str]:
     """A copy of the script whose mutex, window and message have names of their own, and the name of the mutex.
 
     Whatever a change to the script does, this copy neither finds nor disturbs a helper that runs on this PC."""
     text = TRAY_PS1.read_text(encoding="ascii")
-    own = "-" + uuid.uuid4().hex
+    own = own or "-" + uuid.uuid4().hex
     mutex = r"Local\Close-To-Tray-Helper"
     for name in (mutex, "CloseToTrayHelperIpcListener", "CloseToTrayHelper_Command_v1"):
         if name not in text:
@@ -62,6 +63,14 @@ def _run_alone(folder: pathlib.Path, command: str) -> separate_desktop.Result:
         PS_EXE, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-STA",
         "-Command", f"$env:LOCALAPPDATA = '{folder}'; {command}; exit $LASTEXITCODE",
     ], timeout=90)
+
+
+def _program(what: str, folder: pathlib.Path, own: str) -> dict:
+    """What program.py saw on a desktop of its own."""
+    done = separate_desktop.run([sys.executable, str(pathlib.Path(__file__).with_name("program.py")), what, str(folder), own], timeout=240)
+    if done.returncode or done.timed_out:
+        raise AssertionError(f"program.py {what} ended with {done.returncode}\n{done.output}")
+    return json.loads(done.output)
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows only")
@@ -93,6 +102,47 @@ class TestCloseToTray(unittest.TestCase):
                 proc = _run_ps(["-Command", cmd])
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertIn("PARSE_OK", proc.stdout)
+
+    def test_program_starts_from_its_launcher_and_ends(self) -> None:
+        with separate_desktop.scratch_folder() as folder:
+            own = "-" + uuid.uuid4().hex
+            _with_own_names(folder, own)
+            shutil.copy(LAUNCHER_VBS, folder)
+            found = _program("launch", folder, own)
+        self.assertEqual(found["launcher"], 0)
+        self.assertTrue(found["runs"], "no helper came up, although Windows can only refuse a script without -ExecutionPolicy Bypass")
+        self.assertEqual(found["dpi"], 2, "the helper has to see the same pixels as the mouse hook")
+        self.assertTrue(found["settings"], "the first start notes that the icon was explained")
+        self.assertTrue(found["settings"]["welcomeShown"])
+        self.assertEqual(found["stop"], {"action": "stop", "running": True, "sent": True, "exit": 0})
+        self.assertTrue(found["ended"], "-Stop ends it")
+
+    def test_commands_and_second_starts_reach_the_running_helper(self) -> None:
+        def second(ignored: list[str]) -> dict:
+            return {"action": "already-running", "ignored": ignored, "exit": 3 if ignored else 0}
+
+        expected = {   # name: (options, numbers of TrayIpcCommand, answer)
+            "stop": (["-Stop"], [1], {"action": "stop", "running": True, "sent": True, "exit": 0}),
+            "show": (["-Show"], [2], {"action": "show", "running": True, "sent": True, "exit": 0}),
+            "hide": (["-Hide"], [3], {"action": "hide", "running": True, "sent": True, "exit": 0}),
+            "toggle": (["-Toggle"], [4], {"action": "toggle", "running": True, "sent": True, "exit": 0}),
+            "restart": (["-RestartBrowser"], [5], {"action": "restart-browser", "running": True, "sent": True, "exit": 0}),
+            "again": ([], [6], second([])),
+            "start": (["-StartAside"], [7], second([])),
+            "mode": (["-Mode", "HideWindow"], [8], second(["Mode"])),
+            "both": (["-StartAside", "-NoCloseToTray"], [7, 8], second(["NoCloseToTray"])),
+        }
+        with separate_desktop.scratch_folder() as folder:
+            own = "-" + uuid.uuid4().hex
+            for name in expected:
+                (folder / name).mkdir()
+                _with_own_names(folder / name, own + name)
+            (folder / "options.json").write_text(json.dumps({name: options for name, (options, _, _) in expected.items()}), encoding="utf-8")
+            found = _program("options", folder, own)
+            self.assertEqual([path.name for path in folder.rglob("prefs.json")], [], "a start that changes nothing must not write settings")
+        for name, (options, numbers, answer) in expected.items():
+            with self.subTest(options=options):
+                self.assertEqual(found[name], {"heard": numbers, "answer": answer})
 
     def test_commands_say_when_no_helper_runs(self) -> None:
         with separate_desktop.scratch_folder() as folder:
@@ -137,6 +187,12 @@ class TestCloseToTray(unittest.TestCase):
             kept = json.loads(prefs.read_text(encoding="utf-8"))
             self.assertEqual((kept["mode"], kept["closeToTray"], kept["language"]), ("HideWindow", True, "ko"))
 
+            # A file that nobody can read is left for the user to correct. The option applies to this start.
+            broken = '{"mode": "DeleteTab", "closeToTray": false,'
+            prefs.write_text(broken, encoding="utf-8")
+            self.assertEqual(self_test("-Mode", "HideWindow")["mode"], "HideWindow")
+            self.assertEqual(prefs.read_text(encoding="utf-8"), broken)
+
     def test_restart_policy_table_passes(self) -> None:
         # Pure decision table and prefs reading: no window is shown and no other process is touched.
         with tempfile.TemporaryDirectory() as td:
@@ -150,7 +206,7 @@ class TestCloseToTray(unittest.TestCase):
             self.assertEqual(data["action"], "policy-test")
             self.assertTrue(data["ok"], data["failed"])
             self.assertEqual(data["failed"], "")
-            self.assertGreaterEqual(data["cases"], 90)
+            self.assertGreaterEqual(data["cases"], 100)
             prefs = data["prefs"]
             self.assertEqual(
                 (prefs["auto_restart"], float(prefs["restart_at_gb"]), float(prefs["restart_after_hours"]), int(prefs["restart_idle_minutes"])),
@@ -229,6 +285,47 @@ class TestCloseToTray(unittest.TestCase):
         # A value of the wrong kind means the default for this one setting.
         self.assertEqual(odd["mode"], "DeleteTab")
         self.assertEqual([odd["settings"][key] for key in ("AutoStartAside", "CloseToTray", "RestartAtGB")], [False, True, 6.5])
+
+    def test_every_path_is_handed_over(self) -> None:
+        startup = _run_ps(["-Command", "[Environment]::GetFolderPath('Startup')"]).stdout.strip()
+        own = {"StartupDir": r"C:\own\startup", "AsideUpScript": r"C:\own\up.ps1", "PrefsPath": r"C:\own\prefs.json"}
+        usual = {"StartupDir": startup, "AsideUpScript": str(SCRIPTS_DIR / "aside-up.ps1"),
+                 "PrefsPath": r"C:\no such folder\CloseToTrayHelper\prefs.json"}
+        for options, expected in (([text for name, path in own.items() for text in ("-" + name, path)], own), ([], usual)):
+            with self.subTest(options=options):
+                proc = _run_ps(["-File", str(TRAY_PS1), "-PolicyTest", "-Json", *options], timeout=90, env={"LOCALAPPDATA": r"C:\no such folder"})
+                self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+                settings = json.loads(proc.stdout)["settings"]
+                expected = {**expected, "LauncherVbs": str(LAUNCHER_VBS), "PrefsUnreadable": False}
+                self.assertEqual({key: settings[key] for key in expected}, expected)
+
+    def test_settings_file_that_cannot_be_read_is_noticed(self) -> None:
+        bodies = {"cut off": '{"autoRestart": true,', "empty": "", "a list": "[]", "a word": '"on"', "readable": '{"autoRestart": true}'}
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            answers = dict(zip(bodies, pool.map(self.policy_test, bodies.values())))
+        for name, answer in answers.items():
+            with self.subTest(file=name):
+                self.assertEqual((answer["settings"]["PrefsUnreadable"], answer["settings"]["AutoRestart"]),
+                                 (name != "readable", name == "readable"))
+
+    def test_settings_file_in_use_is_read_a_moment_later(self) -> None:
+        # Another program holds the file for a second, as a backup or a virus scanner may do right after sign-in.
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td) / "prefs.json"
+            path.write_text('{"autoRestart": true}', encoding="utf-8")
+            probe = (
+                "$t = $null; $e = $null; "
+                f"$tree = [System.Management.Automation.Language.Parser]::ParseFile('{TRAY_PS1}', [ref]$t, [ref]$e); "
+                "foreach ($part in $tree.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) "
+                "{ . ([scriptblock]::Create($part.Extent.Text)) }; "
+                "Add-Type 'using System.IO; using System.Threading; public static class Other { public static void Holds(string path, int ms) "
+                "{ var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None); "
+                "new Thread(() => { Thread.Sleep(ms); file.Dispose(); }).Start(); } }'; "
+                f"[Other]::Holds('{path}', 1000); $prefs = Read-TrayPrefs '{path}'; "
+                "Write-Output ('' + $prefs.unreadable + ' ' + $prefs.autoRestart)"
+            )
+            done = _run_ps(["-Command", probe])
+        self.assertEqual(done.stdout.split(), ["False", "True"], done.stderr)
 
     def test_unknown_options_and_stray_words_are_errors(self) -> None:
         # -PolicyTest keeps this harmless even for a script that would ignore the rest.

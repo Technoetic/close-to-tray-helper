@@ -26,7 +26,7 @@ CONTENT = """
     .agents/skills/aside-repl/examples/readme-title.js
 """.split()
 INVISIBLE_RE = re.compile(r"[\u00ad\u034f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u3164\uffa0]")
-TEXT_SUFFIXES = {".ps1", ".vbs", ".cmd", ".py", ".js", ".md", ".yml", ".yaml", ".txt", ".json"}
+TEXT_SUFFIXES = {".ps1", ".vbs", ".cmd", ".cs", ".py", ".js", ".md", ".yml", ".yaml", ".txt", ".json", ".svg"}
 
 
 def _live_helper_running() -> bool:
@@ -66,27 +66,50 @@ class TestReleaseBundle(unittest.TestCase):
             self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
             self.assertEqual(os.listdir(td), [])
 
-    def test_build_for_a_tag_takes_committed_files_only(self):
+    def test_build_for_a_tag_takes_only_what_the_tag_names(self):
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td) / "repo"
             for name in (*CONTENT, "tools/build_release_zip.py"):
                 (repo / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO / name, repo / name)
-            for command in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "t"]):
-                subprocess.run(["git", "-C", str(repo), *command], check=True, capture_output=True)
+            tool = repo / "tools/build_release_zip.py"
+            wanted = "RELEASE_PYTHON = (3, 12)"
+            text = tool.read_text(encoding="utf-8")
+            self.assertEqual(text.count(wanted), 1)
+
+            def python(*version: int) -> None:
+                tool.write_text(text.replace(wanted, f"RELEASE_PYTHON = {version}"), encoding="utf-8")
+
+            def git(*command: str) -> None:
+                subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                                "-c", "core.autocrlf=false", *command], check=True, capture_output=True)
 
             def build(out: str, *options: str):
-                return subprocess.run([sys.executable, str(repo / "tools/build_release_zip.py"), "--out", str(Path(td) / out), *options],
+                return subprocess.run([sys.executable, str(tool), "--out", str(Path(td) / out), *options],
                                       capture_output=True, text=True, timeout=30)
 
-            done = build("clean", "--tag", f"v{VERSION}")
+            def assert_refused(reason: str) -> None:
+                done = build("refused", "--tag", f"v{VERSION}")
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn(reason, done.stderr.replace("\n", " "))
+                self.assertFalse((Path(td) / "refused").exists())
+
+            python(*sys.version_info[:2])
+            for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "t"]):
+                git(*command)
+            done = build("new tag", "--tag", f"v{VERSION}")
             self.assertEqual(done.returncode, 0, done.stderr)
+            git("tag", "-a", "-m", "t", f"v{VERSION}")
+            done = build("tagged", "--tag", f"v{VERSION}")
+            self.assertEqual(done.returncode, 0, done.stderr)
+
             with (repo / "SECURITY.md").open("ab") as file:
-                file.write(b"\r\nnot committed\r\n")
-            done = build("edited", "--tag", f"v{VERSION}")
-            self.assertEqual(done.returncode, 2, done.stdout)
-            self.assertIn("commit these files first: SECURITY.md", done.stderr)
-            self.assertFalse((Path(td) / "edited").exists())
+                file.write(b"\r\none more line\r\n")
+            assert_refused("commit these files first: SECURITY.md")
+            git("commit", "-q", "-a", "-m", "later")
+            assert_refused("already names another commit")
+            python(sys.version_info[0], sys.version_info[1] + 1)
+            assert_refused("for a release: another version")
             self.assertEqual(build("trial").returncode, 0)
 
     def assert_links_lead_somewhere(self, folder: Path) -> None:

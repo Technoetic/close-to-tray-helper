@@ -27,7 +27,7 @@ python scripts/run_repl.py examples/readme-title.js
 The runner needs only the Python standard library and passes the JavaScript to `aside repl` as one argument.
 
 - **Results:** it prints `Output folder: <path>` to stderr before it starts the CLI, then one JSON document to stdout with the exit code, the folder, and the path, size and SHA-256 of `stdout.txt` and `stderr.txt`. For the public example, check the JSON in `stdout.txt`. `--out DIR` uses a new or empty folder of your choice instead of a temporary one. Do not merge the two streams (`2>&1`): the JSON is the only thing on stdout.
-- **Limits:** the default time limit is 120 seconds (`--timeout`). On Windows it refuses scripts over 30,000 characters, and shorter ones with thousands of double quotes. On a timeout it ends the processes of this call and returns code 124 with `timed_out: true`; on Windows they also end if the runner itself is killed. Work already handed to the browser can continue.
+- **Limits:** the default time limit is 120 seconds (`--timeout`). On Windows it refuses scripts over 30,000 characters, and shorter ones with thousands of double quotes. On a timeout it ends the processes of this call and returns code 124 with `timed_out: true`, after Ctrl+C the same with code 130; on Windows they also end if the runner itself is killed. Work already handed to the browser can continue.
 - **Batch files:** if `aside` on PATH is a `.cmd` or `.bat` file, scripts with line breaks or any of `" % ! ^ & | < > ( )` are refused with code 2; use the native `aside.exe`. A batch file also cannot take much more than 8,000 characters.
 
 Without Python, use Git Bash. `task.js` is a script you have reviewed.

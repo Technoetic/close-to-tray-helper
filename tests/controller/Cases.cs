@@ -32,6 +32,8 @@ namespace CloseToTrayHelper.Tests
         public static extern IntPtr GetWindowLongPtrW(IntPtr hwnd, int index);
         [DllImport("user32.dll")]
         public static extern IntPtr SetWindowLongPtrW(IntPtr hwnd, int index, IntPtr value);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern bool SetWindowTextW(IntPtr hwnd, string text);
         [DllImport("winmm.dll")]
         public static extern uint waveOutGetNumDevs();
         [DllImport("winmm.dll", EntryPoint = "PlaySoundW")]
@@ -59,7 +61,9 @@ namespace CloseToTrayHelper.Tests
         public static volatile bool Sound;
         public static volatile int SoundDelayMs;
         public static int SoundChecks;
+        public static int Opened;   // how many times the helper opened a process to see what it is
         public static volatile Action<ProcessStartInfo> OnStart;
+        private static readonly Action<NotifyIcon, string, string, ToolTipIcon> s_showBalloon = Outside.Balloon;
 
         public static void Reset()
         {
@@ -77,11 +81,13 @@ namespace CloseToTrayHelper.Tests
             Sound = false;
             SoundDelayMs = 0;
             SoundChecks = 0;
+            Opened = 0;
             OnStart = null;
             Outside.Classify = pid =>
             {
                 lock (Gate)
                 {
+                    Opened++;
                     return s_browsers.Contains(pid) ? AsideTrayContext.KIND_BROWSER
                         : s_tools.Contains(pid) ? AsideTrayContext.KIND_CLI : AsideTrayContext.KIND_OTHER;
                 }
@@ -101,7 +107,11 @@ namespace CloseToTrayHelper.Tests
                 Thread.Sleep(SoundDelayMs);
                 return Sound ? AudioState.Playing : AudioState.Silent;
             };
-            Outside.Balloon = message => { lock (Gate) s_messages.Add(message); };
+            Outside.Balloon = (tray, title, message, icon) =>
+            {
+                lock (Gate) s_messages.Add(message);
+                s_showBalloon(tray, title, message, icon);
+            };
             Outside.TaskbarButton = (hwnd, remove) =>
             {
                 lock (Gate)
@@ -114,11 +124,13 @@ namespace CloseToTrayHelper.Tests
             };
             Outside.CloseWaitMs = 5000;
             Outside.SlowExitWaitMs = 5000;
+            Outside.PromptWaitMs = 60000;
             Outside.RelaunchSettleMs = 20000;
         }
 
         // Call with Gate held while the process starts, so the helper never sees it unclassified.
         public static void AddBrowser(int pid) { lock (Gate) s_browsers.Add(pid); }
+        public static void RemoveBrowser(int pid) { lock (Gate) s_browsers.Remove(pid); }
         public static void AddTool(int pid) { lock (Gate) s_tools.Add(pid); }
         public static void RemoveTool(int pid) { lock (Gate) s_tools.Remove(pid); }
 
@@ -287,6 +299,20 @@ namespace CloseToTrayHelper.Tests
             On(() => { typeof(AsideTrayContext).GetField(name, Private).SetValue(_context, value); return 0; });
         }
 
+        // Reads or changes what the helper noted about a window that it hid, or about a browser that runs.
+        public T Note<T>(Target hidden, Func<HiddenEntry, T> work)
+        {
+            return On(() => work(((Dictionary<IntPtr, HiddenEntry>)Get("_hidden"))[hidden.Handle]));
+        }
+
+        public T Note<T>(int browser, Func<BrowserProcess, T> work)
+        {
+            return On(() => work(((Dictionary<int, BrowserProcess>)Get("_browsers"))[browser]));
+        }
+
+        // The next pass looks at every process again, as the helper does once a minute.
+        public void LookAgain() { Set("_recheckProcessesAt", 0L); }
+
         private CloseButtonInterceptor Hook { get { return (CloseButtonInterceptor)Get("_closeInterceptor"); } }
 
         public bool Watches(Target target)
@@ -394,7 +420,12 @@ namespace CloseToTrayHelper.Tests
             {
                 var menu = (ContextMenuStrip)Get("_menu");
                 menu.Show(30, 30);
-                try { return read((ToolStripMenuItem)Get(item)); }
+                try
+                {
+                    var entry = (ToolStripMenuItem)Get(item);
+                    if (!menu.Items.Contains(entry)) throw new Failed("the menu has no " + item);
+                    return read(entry);
+                }
                 finally { menu.Close(); }
             });
         }
@@ -454,7 +485,7 @@ namespace CloseToTrayHelper.Tests
             On(() =>
             {
                 typeof(AsideTrayContext).GetField("_lastDecision", Private).SetValue(_context, "");
-                typeof(AsideTrayContext).GetField("_lastPolicyCheckUtc", Private).SetValue(_context, DateTime.MinValue);
+                typeof(AsideTrayContext).GetField("_lastPolicyCheck", Private).SetValue(_context, DateTime.MinValue);
                 return 0;
             });
             string decision = "";
@@ -572,6 +603,13 @@ namespace CloseToTrayHelper.Tests
                 out unused, className));
             _windows.Add(window);
             return window;
+        }
+
+        // A window in the place of the taskbar, which this desktop does not have. BrowserWindow notes what it is told.
+        public void OpenTaskbar()
+        {
+            BrowserWindow.ForgetTaskbar();
+            Open("Shell_TrayWnd");
         }
 
         public Helper Start()
@@ -717,6 +755,27 @@ namespace CloseToTrayHelper.Tests
             }
         }
 
+        // The other cases note what the helper wants to say. This one looks at what leaves the helper.
+        public static void Icon_and_its_messages_reach_the_taskbar()
+        {
+            using (var s = new Scene())
+            {
+                s.OpenTaskbar();
+                s.Settings.WelcomeShown = false;
+                var w = s.OpenAndStart();
+                Check.Until(() => BrowserWindow.TaskbarWasTold("add", "Tray helper"), "the icon appears");
+                Check.Until(() => BrowserWindow.TaskbarWasTold("change", "The icon is next to the clock"), "the first message appears");
+                s.Helper.Command(TrayIpcCommand.Hide);
+                Check.Until(() => w.ButtonHidden, "hidden");
+                Check.Until(() => BrowserWindow.TaskbarWasTold("change", "(browser hidden"), "the icon says that the browser is hidden");
+                s.Helper.Command(TrayIpcCommand.AlreadyRunning);
+                Check.Until(() => BrowserWindow.TaskbarWasTold("change", "Already running"), "a later message appears");
+                Check.That(!BrowserWindow.TaskbarWasTold("remove", ""), "the icon stays while the helper runs");
+                s.Helper.Command(TrayIpcCommand.Stop);
+                Check.Until(() => BrowserWindow.TaskbarWasTold("remove", ""), "the icon goes with the helper");
+            }
+        }
+
         public static void Two_windows_are_hidden_opened_and_given_back_together()
         {
             foreach (HideMode mode in new[] { HideMode.DeleteTab, HideMode.HideWindow })
@@ -760,8 +819,26 @@ namespace CloseToTrayHelper.Tests
                 Check.Until(() => w.ButtonHidden, "hidden");
                 Thread.Sleep(500);
                 Native.ShowWindow(w.Handle, NativeMethods.SW_RESTORE);   // Alt+Tab, or a second start of the browser
-                Check.Until(() => World.ButtonPutBack(w.Handle), "the taskbar button returns");
+                Check.Until(() => World.ButtonPutBack(w.Handle), "the taskbar button returns at once", 2000);
                 Check.Stays(() => w.Open, "the window is open", 900);
+            }
+        }
+
+        // Windows can put the button back, for example when a page changes its title.
+        public static void Taskbar_button_is_removed_again_for_a_new_title_and_now_and_then()
+        {
+            using (var s = new Scene())
+            {
+                var w = s.OpenAndStart();
+                s.Helper.Command(TrayIpcCommand.Hide);
+                Check.Until(() => w.ButtonHidden && s.Helper.Note(w, e => e.Settled), "hidden");
+                int before = World.Removals(w.Handle);
+                Check.Until(() => World.Removals(w.Handle) > before, "removed again after a while");
+                s.Helper.Note(w, e => e.LastEnforced = NativeMethods.AwakeTime().AddHours(1));   // the time is no reason now
+                before = World.Removals(w.Handle);
+                Check.Stays(() => World.Removals(w.Handle) == before, "left alone without a reason", 800);
+                Native.SetWindowTextW(w.Handle, "Another page - Test browser");
+                Check.Until(() => World.Removals(w.Handle) > before, "removed again for the new title");
             }
         }
 
@@ -840,9 +917,32 @@ namespace CloseToTrayHelper.Tests
                 Check.That(s.Helper.ClickX(w), HIDES_ON_X);
                 Check.Until(() => w.WindowHidden, "invisible");
                 Check.Stays(() => w.WindowHidden, "invisible", 700);
+                Native.ShowWindow(w.Handle, NativeMethods.SW_SHOWMINNOACTIVE);
+                Check.Until(() => w.WindowHidden, "invisible again after something showed it only on the taskbar");
                 s.Helper.ClickIcon();
                 Check.Until(() => w.Open, "open again");
                 Check.Stays(() => w.Open, "the window is open", 700);
+            }
+        }
+
+        // A browser can go on without a window: it hides its last one instead of destroying it.
+        public static void Window_that_the_browser_hides_itself_is_left_alone()
+        {
+            using (var s = new Scene())
+            {
+                s.Settings.Mode = HideMode.HideWindow;
+                s.Settings.AsideExe = Scene.PowerShell;
+                var w = s.OpenAndStart();
+                s.Helper.ClickX(w);
+                Check.Until(() => w.WindowHidden, "hidden by the helper");
+                s.Helper.ClickIcon();
+                Check.Until(() => w.Open, "open again");
+                Thread.Sleep(900);
+                Native.ShowWindow(w.Handle, NativeMethods.SW_HIDE);
+                Check.Until(() => !s.Helper.Watches(w), "the helper does not think that it hid this window");
+                s.Helper.ClickIcon();
+                Check.Until(() => World.StartCount == 1, "a click asks the browser for a window");
+                Check.That(w.WindowHidden, "the hidden window is left alone");
             }
         }
 
@@ -869,9 +969,11 @@ namespace CloseToTrayHelper.Tests
                 var w = s.OpenAndStart();
                 s.Helper.ClickX(w);
                 Check.Until(() => w.ButtonHidden, "without a taskbar button");
+                Check.That(s.Helper.Item("_miModeDel", i => i.Checked) && !s.Helper.Item("_miModeHide", i => i.Checked), "the menu marks the way that is used");
                 s.Helper.Menu("_miModeHide");
                 Check.Until(() => w.WindowHidden, "invisible");
                 Check.That(s.Prefs.Contains("\"mode\":\"HideWindow\""), "the mode is saved");
+                Check.That(!s.Helper.Item("_miModeDel", i => i.Checked) && s.Helper.Item("_miModeHide", i => i.Checked), "the mark has moved");
                 s.Helper.Menu("_miModeDel");
                 Check.Until(() => w.ButtonHidden, "minimized, without a taskbar button");
                 s.Helper.ClickIcon();
@@ -1034,6 +1136,19 @@ namespace CloseToTrayHelper.Tests
             }
         }
 
+        public static void X_of_another_program_is_left_alone()
+        {
+            using (var s = new Scene())
+            {
+                var page = s.Open();
+                var other = s.Open("Another_class");
+                s.Start();
+                Check.That(!s.Helper.ClickX(other), "the click is let through");
+                Check.Until(() => !other.Exists, "the other window closes");
+                Check.Stays(() => page.Open, "the browser window is open", 500);
+            }
+        }
+
         public static void Turned_off_the_X_closes_as_usual()
         {
             using (var s = new Scene())
@@ -1049,7 +1164,12 @@ namespace CloseToTrayHelper.Tests
             {
                 s.Settings.CloseToTray = false;
                 var w = s.OpenAndStart();
+                w.AskBeforeClose(true);
                 Check.That(!s.Helper.ClickX(w), "off from the start: the click is let through");
+                s.Helper.Menu("_miCloseToTray");
+                Check.That(s.Prefs.Contains("\"closeToTray\":true") && s.Helper.Item("_miCloseToTray", i => i.Checked), "turned on again");
+                Check.That(s.Helper.ClickX(w), HIDES_ON_X);
+                Check.Until(() => w.ButtonHidden, "hidden");
             }
         }
 
@@ -1085,6 +1205,7 @@ namespace CloseToTrayHelper.Tests
                 Thread.Sleep(50);
                 s.Helper.Command(TrayIpcCommand.Hide);
                 s.Helper.On(() => 0, 1000);
+                Thread.Sleep(700);   // the window is still open, but the user knows that it was hidden
                 s.Helper.ClickIcon();
                 s.Helper.On(() => 0, 1000);
                 Check.Until(() => w.CloseRequests == 0, "the browser answers again", 9000);
@@ -1096,6 +1217,82 @@ namespace CloseToTrayHelper.Tests
                 Check.Until(() => s.Helper.Ended, "-Stop works while the browser hangs", 2000);
                 Check.Until(() => w.CloseRequests == 0, "the browser answers again", 9000);
                 Check.Until(() => w.Visible, "the window can be reached afterwards");
+            }
+        }
+
+        // A click asks the busy browser to show its window. Until it does, the window must not be forgotten.
+        public static void Icon_clicked_again_while_the_browser_is_busy_starts_nothing()
+        {
+            foreach (HideMode mode in new[] { HideMode.HideWindow, HideMode.DeleteTab })
+            using (var s = new Scene())
+            {
+                s.Settings.Mode = mode;
+                s.Settings.AsideExe = Scene.PowerShell;
+                var w = s.WindowOf(s.StartBrowser("", ""));
+                s.Start();
+                s.Helper.Command(TrayIpcCommand.Hide);
+                Check.Until(() => mode == HideMode.HideWindow ? w.WindowHidden : w.ButtonHidden, "hidden in mode " + mode);
+                Thread.Sleep(500);
+                w.Block(2000);
+                Thread.Sleep(50);
+                s.Helper.ClickIcon();
+                Thread.Sleep(900);
+                s.Helper.ClickIcon();
+                Check.Until(() => w.Open, "open as soon as the browser answers");
+                Check.Stays(() => w.Open && World.StartCount == 0, "open, and no second browser is started", 1000);
+            }
+        }
+
+        // An update gives the program file of the browser that runs another name.
+        public static void Browser_is_known_although_its_file_was_renamed()
+        {
+            using (var s = new Scene())
+            {
+                s.Settings.AsideExe = Scene.PowerShell;
+                Outside.RelaunchSettleMs = 500;
+                var browser = s.StartBrowser("", "");
+                var w = s.WindowOf(browser);
+                s.Start();
+                s.Helper.Command(TrayIpcCommand.Hide);
+                Check.Until(() => w.ButtonHidden, "hidden");
+                World.RemoveBrowser(browser.Id);   // from now on its name says nothing
+                s.Helper.LookAgain();
+                Thread.Sleep(900);
+                s.Helper.ClickIcon();
+                Check.Until(() => w.Open, "the icon brings the window back");
+                Check.That(World.StartCount == 0, "no second browser is started");
+                // The name that the file had at first is the one that the new version has now.
+                string first = Path.Combine(s.Folder, "Aside.exe");
+                File.WriteAllText(first, "stands for the new version");
+                s.Helper.Note(browser.Id, b => b.Path = first);
+                s.Helper.Command(TrayIpcCommand.RestartBrowser);
+                Check.Until(() => World.StartCount == 1, "started again", 12000);
+                Check.SamePath(first, World.Started(0).FileName, "program");
+            }
+            using (var s = new Scene())
+            {
+                s.OpenAndStart();
+                int self = Process.GetCurrentProcess().Id;
+                World.RemoveBrowser(self);
+                s.Helper.Note(self, b => b.Started = b.Started.AddSeconds(-1));   // the number was used before, by a browser
+                s.Helper.LookAgain();
+                Check.Until(() => s.Helper.Tooltip.Contains("not running"), "another program with the same number is no browser");
+            }
+        }
+
+        // Opening every process on every pass took nearly 5 % of one processor core in version 0.4.1.
+        public static void Processes_are_opened_once_and_not_on_every_pass()
+        {
+            using (var s = new Scene())
+            {
+                s.OpenAndStart();
+                Check.That(World.Opened > 20, "the first pass opens every process, not only " + World.Opened);
+                int before = World.Opened;
+                Thread.Sleep(2000);
+                int more = World.Opened - before;
+                Check.That(more < before, "only new processes are opened afterwards, not " + more);
+                s.Helper.LookAgain();
+                Check.Until(() => World.Opened - before - more > before / 2, "all of them again once a minute");
             }
         }
 
@@ -1125,6 +1322,7 @@ namespace CloseToTrayHelper.Tests
             {
                 s.Settings.AsideExe = Scene.PowerShell;
                 s.Start();
+                Check.That(s.Helper.Get("_ownedIcon") != null, "the icon is the one of the browser");
                 Check.Same("Memory held by the browser: not running", s.Helper.Item("_miMemInfo", i => i.Text), "the menu without a browser");
                 s.Helper.Menu("_miStart");
                 Check.Until(() => World.StartCount == 1, "started");
@@ -1134,14 +1332,65 @@ namespace CloseToTrayHelper.Tests
                 Check.SamePath(Path.GetDirectoryName(Scene.PowerShell), World.Started(0).WorkingDirectory, "working folder");
                 Check.That(!s.Helper.Item("_miStart", i => i.Enabled), "the menu does not offer a second start");
             }
+            foreach (string way in new[] { "autoStartAside", "-StartAside", "-StartAside while the helper runs" })
+            using (var s = new Scene())
+            {
+                s.Settings.AsideExe = Scene.PowerShell;
+                s.Settings.AutoStartAside = way == "autoStartAside";
+                s.Settings.StartAsideNow = way == "-StartAside";
+                s.Start();
+                if (way == "-StartAside while the helper runs") s.Helper.Command(TrayIpcCommand.StartBrowser);
+                Check.Until(() => World.StartCount == 1, "started by " + way);
+                Check.That(World.Started(0).WindowStyle == ProcessWindowStyle.Minimized, "started minimized by " + way);
+            }
             using (var s = new Scene())
             {
                 s.Settings.AsideExe = Scene.PowerShell;
                 s.Settings.AutoStartAside = true;
-                s.Start();
-                Check.Until(() => World.StartCount == 1, "started together with the helper");
-                Check.That(World.Started(0).WindowStyle == ProcessWindowStyle.Minimized, "started minimized");
+                s.OpenAndStart();
+                s.Helper.Command(TrayIpcCommand.StartBrowser);
+                Check.Stays(() => World.StartCount == 0, "a browser that runs is not started again", 700);
             }
+        }
+
+        public static void Browser_started_into_the_tray_stays_there_until_the_icon_is_clicked()
+        {
+            foreach (bool click in new[] { false, true })
+            using (var s = new Scene())
+            {
+                s.Settings.AsideExe = Scene.PowerShell;
+                s.Start();
+                var again = s.BrowserStartsAgain("-DelayMs 800 -Minimized");
+                s.Helper.Menu("_miStart");
+                Check.Until(() => World.StartCount == 1, "started");
+                if (click) s.Helper.ClickIcon();
+                var w = s.WindowOf(again());
+                Func<bool> asWanted = () => click ? w.Open : w.ButtonHidden;
+                Check.Until(asWanted, click ? "the window the user asked for is on screen" : "in the tray");
+                Check.Stays(() => asWanted() && World.StartCount == 1, "it stays there, started once", 1000);
+            }
+        }
+
+        public static void Menu_offers_only_what_is_possible()
+        {
+            using (var s = new Scene())
+            {
+                s.Start();
+                Check.That(s.Helper.Tooltip.Contains("not running"), "the icon says that there is no browser");
+                Check.Same("_miStart _miExit", Offers(s), "without a browser");
+                s.Open();
+                s.Helper.LookAgain();   // this process was there before it became a browser
+                Check.Until(() => s.Helper.Tooltip.Contains("window open"), "the icon says that the window is open");
+                Check.Same("_miShow _miHide _miRestartNow _miExit", Offers(s), "with a browser");
+            }
+        }
+
+        private static string Offers(Scene s)
+        {
+            var can = new List<string>();
+            foreach (string item in new[] { "_miShow", "_miHide", "_miStart", "_miRestartNow", "_miExit", "_miMemInfo", "_miRestartInfo" })
+                if (s.Helper.Item(item, i => i.Enabled)) can.Add(item);
+            return string.Join(" ", can.ToArray());
         }
 
         public static void Own_start_script_is_used()
@@ -1182,7 +1431,7 @@ namespace CloseToTrayHelper.Tests
                 Check.Until(() => World.StartCount == 1, "started");
                 Thread.Sleep(500);
                 Check.That(World.MessageCount == 0, "nothing is wrong yet");
-                s.Helper.Set("_launchedTicks", DateTime.UtcNow.AddSeconds(-31).Ticks);
+                s.Helper.Set("_launchedTicks", NativeMethods.AwakeTime().AddSeconds(-31).Ticks);
                 Check.Until(() => World.Told("no window has appeared"), "after 30 s without a window the user is told");
             }
         }
@@ -1199,11 +1448,11 @@ namespace CloseToTrayHelper.Tests
                 s.Helper.ClickIcon();
                 again();
                 Check.Until(() => !(bool)s.Helper.Get("_launchingAside"), "the start is over");
-                s.Helper.Set("_launchedTicks", DateTime.UtcNow.AddSeconds(-31).Ticks);
+                s.Helper.Set("_launchedTicks", NativeMethods.AwakeTime().AddSeconds(-31).Ticks);
                 Check.Stays(() => World.MessageCount == 0, "no false alarm while the browser is still starting", 1500);
                 s.Helper.ClickIcon();
                 Check.Stays(() => World.StartCount == 1, "a second click does not start it a second time", 700);
-                s.Helper.Set("_launchedTicks", DateTime.UtcNow.AddSeconds(-91).Ticks);
+                s.Helper.Set("_launchedTicks", NativeMethods.AwakeTime().AddSeconds(-91).Ticks);
                 Check.Until(() => World.Told("no window has appeared"), "after 90 s without a window the user is told");
             }
         }
@@ -1216,10 +1465,12 @@ namespace CloseToTrayHelper.Tests
                 s.Helper.ClickIcon();
                 Check.Until(() => World.Told("program file was not found"), "the user is told");
                 Check.That(World.StartCount == 0, "nothing is started");
+                Check.That(s.Helper.Get("_ownedIcon") == null, "without its program file the browser's icon is not known");
                 s.WindowOf(s.StartBrowser("", ""));
                 string kept = "\"asideExe\":" + AsideTrayContext.JsonText(Scene.PowerShell);
                 Check.Until(() => File.Exists(s.Settings.PrefsPath) && s.Prefs.IndexOf(kept, StringComparison.OrdinalIgnoreCase) >= 0,
                     "the place of the running browser is remembered");
+                Check.That(s.Helper.On(() => ((NotifyIcon)s.Helper.Get("_tray")).Icon == s.Helper.Get("_ownedIcon")), "the icon becomes the browser's");
             }
         }
 
@@ -1273,20 +1524,23 @@ namespace CloseToTrayHelper.Tests
 
         public static void Icon_clicked_during_a_restart_leaves_the_window_open()
         {
+            foreach (int wait in new[] { 0, 900 })   // the closed window is still on the helper's list, or not any more
             using (var s = new Scene())
             {
+                s.Settings.AsideExe = Scene.PowerShell;   // a second start would be possible
                 var browser = s.StartBrowser("", "");
                 var w = s.WindowOf(browser);
                 s.Start();
                 s.Helper.Command(TrayIpcCommand.Hide);
                 Check.Until(() => w.ButtonHidden, "hidden");
-                var again = s.BrowserStartsAgain("-DelayMs 800");
+                var again = s.BrowserStartsAgain("-DelayMs 1800");
                 s.Helper.Menu("_miRestartNow");
                 Check.Until(() => World.StartCount == 1, "started again", 12000);
+                Thread.Sleep(wait);
                 s.Helper.ClickIcon();
                 var second = s.WindowOf(again());
                 Check.Stays(() => second.Open, "the window the user asked for is on screen", 2000);
-                Check.That(World.StartCount == 1, "started once");
+                Check.That(World.StartCount == 1, "started once, not " + World.StartCount + " times");
             }
         }
 
@@ -1294,6 +1548,7 @@ namespace CloseToTrayHelper.Tests
         {
             using (var s = new Scene())
             {
+                s.Settings.AsideExe = Scene.PowerShell;
                 var browser = s.StartBrowser("", "");
                 var w = s.WindowOf(browser);
                 s.Start();
@@ -1307,6 +1562,54 @@ namespace CloseToTrayHelper.Tests
                 var second = s.WindowOf(again());
                 Check.Until(() => second.Open, "the window the user asked for is on screen");
                 Check.Stays(() => second.Open && World.StartCount == 1, "it stays there, started once", 1500);
+            }
+        }
+
+        public static void Click_during_one_restart_does_not_change_the_next()
+        {
+            using (var s = new Scene())
+            {
+                var w = s.WindowOf(s.StartBrowser("", ""));
+                s.Start();
+                foreach (bool click in new[] { true, false })
+                {
+                    s.Helper.Command(TrayIpcCommand.Hide);
+                    Check.Until(() => w.ButtonHidden, "hidden");
+                    int before = World.StartCount;
+                    var again = s.BrowserStartsAgain("-DelayMs 500");
+                    s.Helper.Command(TrayIpcCommand.RestartBrowser);
+                    Check.Until(() => World.StartCount == before + 1, "started again", 12000);
+                    if (click) s.Helper.ClickIcon();
+                    w = s.WindowOf(again());
+                    Check.Until(() => !(bool)s.Helper.Get("_restarting"), "the restart is over", 10000);
+                    Check.Until(() => click ? w.Open : w.ButtonHidden, click ? "on screen after the click" : "in the tray without a click");
+                    Check.Stays(() => click ? w.Open : w.ButtonHidden, "it stays there", 1000);
+                }
+            }
+        }
+
+        // The helper minimizes what the restarted browser opens, but it must not fight with the user.
+        public static void Window_brought_back_after_a_restart_stays_open()
+        {
+            using (var s = new Scene())
+            {
+                var w = s.WindowOf(s.StartBrowser("", ""));
+                s.Start();
+                s.Helper.Command(TrayIpcCommand.Hide);
+                Check.Until(() => w.ButtonHidden, "hidden");
+                var again = s.BrowserStartsAgain("");
+                s.Helper.Command(TrayIpcCommand.RestartBrowser);
+                w = s.WindowOf(again());
+                Check.Until(() => w.ButtonHidden, "the new window goes to the tray");
+                Check.Until(() => !(bool)s.Helper.Get("_restarting"), "the restart is over", 10000);
+                // The helper minimizes new windows for a few seconds. Here it goes on, so it has to notice the user.
+                s.Helper.Set("_rehideUntilTicks", NativeMethods.AwakeTime().AddMinutes(1).Ticks);
+                for (int i = 0; i < 2; i++)
+                {
+                    Native.ShowWindow(w.Handle, NativeMethods.SW_RESTORE);   // Alt+Tab
+                    Thread.Sleep(1000);
+                }
+                Check.Stays(() => w.Open, "the window is open", 1000);
             }
         }
 
@@ -1330,6 +1633,30 @@ namespace CloseToTrayHelper.Tests
                 w.Close();
                 var second = s.WindowOf(again());
                 Check.Stays(() => second.Open, "the browser is open again, on screen", 1500);
+                Check.Until(() => s.Helper.Item("_miLastRestart", i => i.Available && i.Text.Contains("done")), "the menu shows the restart as done");
+                Check.That(World.MessageCount == 1, "nothing else is said");
+            }
+        }
+
+        public static void Page_that_goes_on_asking_is_left_alone()
+        {
+            using (var s = new Scene())
+            {
+                Outside.CloseWaitMs = 500;
+                Outside.PromptWaitMs = 1500;
+                s.Settings.AutoRestart = true;
+                s.Settings.RestartAfterHours = 0.0001;
+                var browser = s.StartBrowser("-Asks", "");
+                var w = s.WindowOf(browser);
+                s.Start();
+                s.Helper.Command(TrayIpcCommand.RestartBrowser);
+                Check.Until(() => World.Told("asks before it closes"), "the user is told");
+                s.Helper.Command(TrayIpcCommand.RestartBrowser);
+                Check.Until(() => World.Told("starting or restarting"), "a second request is answered");
+                Check.Same("backoff", Later(s), "the helper gives up for some hours");
+                Check.That(w.Open && !browser.HasExited && World.StartCount == 0, "the browser is left as it is");
+                Check.That(w.CloseRequests == 1, "asked to close once, not " + w.CloseRequests + " times");
+                Check.That(s.Helper.Item("_miLastRestart", i => i.Text).Contains("a page kept it open"), "the menu says so");
             }
         }
 
@@ -1467,6 +1794,52 @@ namespace CloseToTrayHelper.Tests
             }
         }
 
+        // First Windows asks every program whether the session may end, and each of them can still say no.
+        public static void Browser_waits_until_Windows_has_decided_about_a_sign_out()
+        {
+            foreach (bool cancelled in new[] { false, true })
+            using (var s = new Scene())
+            {
+                var browser = s.StartBrowser("", "");
+                s.WindowOf(browser);
+                s.Start();
+                s.Helper.SessionMayEnd();
+                s.Helper.Command(TrayIpcCommand.RestartBrowser);
+                Check.Until(() => browser.HasExited, "the browser ends", 10000);
+                Check.Stays(() => World.StartCount == 0, "nothing is started before Windows has decided", 1500);
+                if (cancelled) Check.Until(() => World.StartCount == 1, "the browser is opened again when nothing came of it", 15000);
+                else
+                {
+                    s.Helper.SessionEnds();
+                    Check.Stays(() => World.StartCount == 0, "nothing is started while Windows closes", 1000);
+                }
+            }
+        }
+
+        public static void Restart_that_cannot_happen_says_why()
+        {
+            using (var s = new Scene())
+            {
+                s.Start();
+                s.Helper.Command(TrayIpcCommand.RestartBrowser);
+                Check.Until(() => World.Told("The browser is not running"), "the user is told that there is no browser");
+                World.AddBrowser(ToolPid());
+                s.Helper.LookAgain();
+                Check.Until(() => !s.Helper.Tooltip.Contains("not running"), "a browser runs, but has no window");
+                s.Helper.Command(TrayIpcCommand.RestartBrowser);
+                Check.Until(() => World.Told("No browser window is open"), "the user is told that there is no window");
+            }
+            using (var s = new Scene())
+            {
+                var w = s.OpenAndStart();
+                s.Helper.Note(Process.GetCurrentProcess().Id, b => b.Path = Path.Combine(s.Folder, "gone.exe"));
+                s.Helper.Set("_asideExe", "");
+                s.Helper.Command(TrayIpcCommand.RestartBrowser);
+                Check.Until(() => World.Told("The program file to open the browser again was not found"), "the user is told that the file is gone");
+                Check.That(w.CloseRequests == 0 && World.StartCount == 0, "nothing is closed or started");
+            }
+        }
+
         public static void Restart_is_refused_with_two_windows_or_a_running_tool()
         {
             using (var s = new Scene())
@@ -1553,6 +1926,31 @@ namespace CloseToTrayHelper.Tests
             }
         }
 
+        // The help for people who leave automatic restart off.
+        public static void Memory_far_over_the_limit_is_told_once_an_hour()
+        {
+            using (var s = new Scene())
+            {
+                s.Settings.RestartAtGB = 0.04;   // less than half of what the browser holds
+                s.WindowOf(s.StartBrowser("-SharedMB 100", ""));
+                bool measured;
+                using (var self = Process.GetCurrentProcess()) measured = MemoryProbe.SharedCommit(self.Id) >= 0;
+                s.Start();
+                Check.Same("off", s.Helper.Decide(), "automatic restart is off");
+                s.Helper.On(() => 0);
+                if (!measured)   // see above: this Windows does not report the memory
+                {
+                    Check.That(World.MessageCount == 0, "nothing is said about memory that nobody can measure");
+                    return;
+                }
+                Check.That(World.Told("holding a lot of memory"), "the user is told");
+                Check.That(World.MessageCount == 1, "not again within the hour");
+                s.Helper.Set("_lastBalloonUtc", DateTime.UtcNow.AddMinutes(-61));
+                s.Helper.Decide();
+                Check.Until(() => World.MessageCount == 2, "again after an hour");
+            }
+        }
+
         private static string Later(Scene s)
         {
             Check.Until(() => !(bool)s.Helper.Get("_restarting"), "the restart is over", 10000);
@@ -1575,7 +1973,7 @@ namespace CloseToTrayHelper.Tests
                 World.Sound = true;
                 World.SoundDelayMs = 1500;
                 s.Helper.Set("_lastCliSeenUtc", DateTime.UtcNow.AddHours(-1));
-                s.Helper.Set("_lastPolicyCheckUtc", DateTime.MinValue);
+                s.Helper.Set("_lastPolicyCheck", DateTime.MinValue);
                 Check.Until(() => World.SoundChecks == 1, "sound is looked at");
                 s.Helper.On(() => 0, 700);
                 Check.Until(() => (string)s.Helper.Get("_lastDecision") == "media-playing", "the answer counts when it comes");
@@ -1601,6 +1999,11 @@ namespace CloseToTrayHelper.Tests
                 Check.Until(() => World.Told("Unsaved input"), "turning it on tells what can be lost");
                 Check.That(s.Prefs.Contains("\"autoRestart\":true"), "the choice is saved");
                 Check.That(s.Helper.Item("_miAutoRestart", i => i.Checked), "the menu shows it as on");
+                int told = World.MessageCount;
+                s.Helper.Menu("_miAutoRestart");
+                Check.That(s.Prefs.Contains("\"autoRestart\":false") && !s.Helper.Item("_miAutoRestart", i => i.Checked), "it can be turned off again");
+                Check.Same("off", s.Helper.Decide(), "decision after that");
+                Check.That(World.MessageCount == told, "turning it off needs no warning");
             }
         }
 
@@ -1730,6 +2133,43 @@ namespace CloseToTrayHelper.Tests
             }
         }
 
+        public static void Settings_that_cannot_be_read_are_told_and_kept()
+        {
+            using (var s = new Scene())
+            {
+                const string broken = "{ \"closeToTray\": false, ";
+                File.WriteAllText(s.Settings.PrefsPath, broken);
+                File.WriteAllText(s.Settings.PrefsPath + ".bad", "from an earlier time");
+                s.Settings.PrefsUnreadable = true;
+                s.Settings.WelcomeShown = false;
+                s.OpenAndStart();
+                Check.That(World.Told("could not be read") && World.MessageCount == 1, "the user is told that, and not how it works");
+                Check.That(((string)s.Helper.Get("_storedAsideExe")).Length > 0, "the helper has learned something that it would save");
+                Check.Same(broken, s.Prefs, "the file is left to the user");
+                s.Helper.Menu("_miAutoStart");
+                Check.That(s.Prefs.Contains("\"autoStartAside\":true"), "a choice in the menu is saved");
+                Check.Same(broken, File.ReadAllText(s.Settings.PrefsPath + ".bad"), "the old file is kept");
+                s.Helper.Menu("_miAutoStart");
+                Check.That(s.Prefs.Contains("\"autoStartAside\":false"), "the next choice is saved, too");
+                Check.Same(broken, File.ReadAllText(s.Settings.PrefsPath + ".bad"), "the old file is still kept");
+            }
+        }
+
+        public static void Language_follows_Windows_unless_one_is_chosen()
+        {
+            Thread thread = Thread.CurrentThread;
+            foreach (string windows in new[] { "ko-KR", "en-US", "de-DE" })
+            {
+                thread.CurrentUICulture = System.Globalization.CultureInfo.GetCultureInfo(windows);
+                UiText.Use("auto");
+                Check.That(UiText.Korean == (windows == "ko-KR"), "\"auto\" on a Windows in " + windows);
+                UiText.Use("ko");
+                Check.That(UiText.Korean, "\"ko\" on a Windows in " + windows);
+                UiText.Use("en");
+                Check.That(!UiText.Korean, "\"en\" on a Windows in " + windows);
+            }
+        }
+
         public static void First_start_says_where_the_icon_is_and_only_once()
         {
             using (var s = new Scene())
@@ -1750,8 +2190,10 @@ namespace CloseToTrayHelper.Tests
             {
                 s.Start();
                 s.Helper.Command(TrayIpcCommand.AlreadyRunning);
-                Check.Until(() => World.Told("Already running"), "a second start is answered");
+                Check.Until(() => World.Told("Already running. Click the icon"), "a second start is answered");
                 Check.That(World.MessageCount == 1, "no welcome on later starts");
+                s.Helper.Command(TrayIpcCommand.OptionsNotUsed);
+                Check.Until(() => World.Told("the options of this start were not used"), "a second start with options is answered");
             }
         }
 
@@ -1792,6 +2234,11 @@ namespace CloseToTrayHelper.Tests
                 s.Helper.Menu("_miStartup");
                 Check.Until(() => World.Told("Another startup shortcut"), "the user is told");
                 Check.Same("someone else's", File.ReadAllText(link), "the other shortcut");
+                File.Delete(link);
+                File.Delete(s.Settings.LauncherVbs);
+                s.Helper.Menu("_miStartup");
+                Check.Until(() => World.Told("sign-in could not be changed"), "the user is told that it did not work");
+                Check.That(!File.Exists(link), "no shortcut to a file that is not there");
             }
         }
     }

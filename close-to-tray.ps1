@@ -204,6 +204,17 @@ function ConvertTo-PrefNumber($Value, [double]$Min, [double]$Max, [double]$Defau
     return $n
 }
 
+# Another program (a backup, a virus scanner) can hold the file for a moment, most of all right after sign-in.
+function Read-TextPatiently([string]$Path) {
+    for ($try = 1; ; $try++) {
+        try { return [System.IO.File]::ReadAllText($Path) }
+        catch {
+            if ($try -ge 10 -or $_.Exception.GetBaseException() -isnot [System.IO.IOException]) { throw }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+}
+
 function Read-TrayPrefs([string]$Path) {
     $prefs = [ordered]@{
         mode = 'DeleteTab'
@@ -218,10 +229,11 @@ function Read-TrayPrefs([string]$Path) {
         asideExe = ''
         welcomeShown = $false
     }
+    $prefs['unreadable'] = $false   # not a setting: whether the file is there but says nothing
     if ($Path -and (Test-Path -LiteralPath $Path -PathType Leaf)) {
         try {
-            $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
-            $obj = $raw | ConvertFrom-Json
+            $obj = ConvertFrom-Json -InputObject (Read-TextPatiently $Path)
+            if ($obj -isnot [System.Management.Automation.PSCustomObject]) { throw 'not a JSON object' }
             if ($obj -and ($obj.PSObject.Properties.Name -contains 'mode') -and ($obj.mode -is [string]) -and ($obj.mode -in 'DeleteTab', 'HideWindow')) {
                 $prefs.mode = [string]$obj.mode
             }
@@ -256,7 +268,8 @@ function Read-TrayPrefs([string]$Path) {
                 $prefs.welcomeShown = [bool]$obj.welcomeShown
             }
         } catch {
-            # Ignore malformed prefs and keep safe defaults.
+            # The defaults apply, and the helper says so.
+            $prefs.unreadable = $true
         }
     }
     return $prefs
@@ -296,7 +309,8 @@ function Get-RunPrefs {
         $full = [IO.Path]::GetFullPath($ResolvedAsideExe)
         if ($prefs.asideExe -ne $full) { $prefs.asideExe = $full; $changed = $true }
     }
-    if ($changed) {
+    # One wrong comma must not cost every other choice: a file that cannot be read is left for the user to correct.
+    if ($changed -and !$prefs.unreadable) {
         Write-TrayPrefs -Path $PrefsPath -Prefs $prefs
         $prefs = Read-TrayPrefs $PrefsPath
     }
@@ -373,7 +387,8 @@ namespace CloseToTrayHelper
         Toggle = 4,
         RestartBrowser = 5,
         AlreadyRunning = 6,   // a second start: the running helper says where its icon is
-        StartBrowser = 7      // -StartAside while the helper already runs
+        StartBrowser = 7,     // -StartAside while the helper already runs
+        OptionsNotUsed = 8    // a second start with options that only a new helper can apply
     }
 
     // What the script hands over. Named fields, because nobody notices when two of many positional values swap places.
@@ -396,6 +411,7 @@ namespace CloseToTrayHelper
         public int RestartIdleMinutes = 10;
         public int RestartCliQuietMinutes = 15;
         public bool WelcomeShown;
+        public bool PrefsUnreadable;
         public bool StartAsideNow;
     }
 
@@ -542,6 +558,18 @@ namespace CloseToTrayHelper
 
         [DllImport("user32.dll")]
         public static extern bool AllowSetForegroundWindow(int processId);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool QueryUnbiasedInterruptTime(out long hundredNanoseconds);
+
+        // For short waits: this time stands still while the PC sleeps and does not move when somebody sets the clock.
+        // Only differences mean anything.
+        public static DateTime AwakeTime()
+        {
+            long passed;
+            QueryUnbiasedInterruptTime(out passed);
+            return new DateTime(TimeSpan.TicksPerDay + passed);
+        }
 
         [DllImport("user32.dll")]
         public static extern bool IsHungAppWindow(IntPtr hWnd);
@@ -1074,6 +1102,17 @@ namespace CloseToTrayHelper
             });
         }
 
+        // The sizes in this class are for 100 % display scaling (96 DPI). Frames grow with the scaling.
+        internal static int Scaled(int pixels, uint dpi)
+        {
+            return dpi <= 96 ? pixels : (int)(pixels * (long)dpi / 96);
+        }
+
+        internal static bool HasSizeOfCloseButton(double width, double height, uint dpi)
+        {
+            return width >= 24 && width <= Scaled(120, dpi) && height >= 16 && height <= Scaled(90, dpi);
+        }
+
         // Bounded UIA tree walk that skips web Document subtrees (< 5 ms) and strictly
         // requires the rightmost top-corner window caption close button so browser tab
         // close buttons (also named "Close" / "\uB2EB\uAE30") are never misidentified.
@@ -1094,8 +1133,10 @@ namespace CloseToTrayHelper
                 const int maxVisited = 80;
                 const int maxDepth = 5;
 
-                int topBandBottom = winRect.Top + 72;
-                int rightEdgeMin = winRect.Right - 28;
+                uint dpi = NativeMethods.WindowDpi(hwnd);
+                int topBandBottom = winRect.Top + Scaled(72, dpi);
+                int rightEdgeMin = winRect.Right - Scaled(28, dpi);
+                int rightEdgeMax = winRect.Right + Scaled(8, dpi);
 
                 while (queue.Count > 0 && visited < maxVisited)
                 {
@@ -1126,13 +1167,13 @@ namespace CloseToTrayHelper
                         {
                             System.Windows.Rect r;
                             try { r = el.Current.BoundingRectangle; } catch { continue; }
-                            if (!r.IsEmpty && r.Width >= 24 && r.Width <= 120 && r.Height >= 16 && r.Height <= 90)
+                            if (!r.IsEmpty && HasSizeOfCloseButton(r.Width, r.Height, dpi))
                             {
                                 int left = (int)Math.Floor(r.Left);
                                 int top = (int)Math.Floor(r.Top);
                                 int right = (int)Math.Ceiling(r.Right);
                                 int bottom = (int)Math.Ceiling(r.Bottom);
-                                if (top <= topBandBottom && right >= rightEdgeMin && right <= winRect.Right + 8)
+                                if (top <= topBandBottom && right >= rightEdgeMin && right <= rightEdgeMax)
                                 {
                                     if (!foundAny || right > bestRight)
                                     {
@@ -1257,11 +1298,12 @@ namespace CloseToTrayHelper
                 RECT winRect;
                 if (!NativeMethods.GetWindowRect(topWnd, out winRect)) return false;
 
+                uint dpi = NativeMethods.WindowDpi(topWnd);
                 bool inTopRightCorner =
-                    pt.X >= (winRect.Right - 160) &&
+                    pt.X >= (winRect.Right - Scaled(160, dpi)) &&
                     pt.X <= (winRect.Right + 4) &&
                     pt.Y >= (winRect.Top - 4) &&
-                    pt.Y <= (winRect.Top + 140);
+                    pt.Y <= (winRect.Top + Scaled(140, dpi));
 
                 if (inTopRightCorner && IsOnlyWindow(topWnd) && IsPointOnCloseButton(topWnd, hitWnd, winRect, pt))
                 {
@@ -1445,12 +1487,18 @@ namespace CloseToTrayHelper
 
     internal enum HiddenState { Waiting, Away, Back }
 
+    internal sealed class BrowserProcess
+    {
+        public DateTime Started;
+        public string Path;
+    }
+
     internal sealed class HiddenEntry
     {
         public HideMode AppliedMode;
         public string LastTitle;
-        public DateTime LastEnforcedUtc;
-        public DateTime RequestedUtc;
+        public DateTime LastEnforced;   // both are NativeMethods.AwakeTime
+        public DateTime Requested;
         public bool Settled;   // seen minimized or hidden since the request
 
         // Requests are posted, so a busy browser carries them out later. Until then its window is still open, which
@@ -1871,6 +1919,12 @@ namespace CloseToTrayHelper
             verify("click-old-spot-no-answer", CloseButtonInterceptor.IsCloseClick(true, false, null));
             verify("click-elsewhere-no-answer", !CloseButtonInterceptor.IsCloseClick(false, true, null));
 
+            verify("button-size-normal", CloseButtonInterceptor.HasSizeOfCloseButton(46, 41, 96));
+            verify("button-size-scaled", CloseButtonInterceptor.HasSizeOfCloseButton(138, 123, 288));
+            verify("button-size-too-large", !CloseButtonInterceptor.HasSizeOfCloseButton(138, 123, 96));
+            verify("button-size-too-small", !CloseButtonInterceptor.HasSizeOfCloseButton(20, 41, 96));
+            verify("button-size-unknown-scaling", CloseButtonInterceptor.HasSizeOfCloseButton(46, 41, 0));
+
             verify("hidden-seen-away", HiddenEntry.StateOf(true, false, 0, false) == HiddenState.Away);
             verify("hidden-request-on-its-way", HiddenEntry.StateOf(false, false, 400, false) == HiddenState.Waiting);
             verify("hidden-request-ignored", HiddenEntry.StateOf(false, false, 5000, false) == HiddenState.Back);
@@ -2241,10 +2295,12 @@ namespace CloseToTrayHelper
         internal static Func<int> IdleSeconds = NativeMethods.IdleSeconds;
         internal static Func<bool> FullScreen = NativeMethods.UserIsBusyFullScreen;
         internal static Func<HashSet<int>, AudioState> Audio = AudioActivity.Probe;
-        internal static Action<string> Balloon = message => { };                    // a message was shown
+        internal static Action<NotifyIcon, string, string, ToolTipIcon> Balloon =
+            (tray, title, message, icon) => tray.ShowBalloonTip(10000, title, message, icon);
         internal static Action<IntPtr, bool> TaskbarButton = (hwnd, remove) => { };  // a button was removed or put back
         internal static int CloseWaitMs = 60000;      // for the window to close and the browser to end
         internal static int SlowExitWaitMs = 60000;   // for a browser that ends slowly after its window closed
+        internal static int PromptWaitMs = 1800000;   // for the answer to a page that asks before it closes
         internal static int RelaunchSettleMs = 90000; // for the window of a browser that was started again
     }
 
@@ -2359,6 +2415,12 @@ namespace CloseToTrayHelper
         private static string BALLOON_ALREADY { get { return UiText.Pick(
             "\uc774\ubbf8 \uc2e4\ud589 \uc911\uc785\ub2c8\ub2e4. \uc2dc\uacc4 \uc606(\ub610\ub294 ^ \uc548)\uc758 \uc544\uc774\ucf58\uc744 \ub204\ub974\uc138\uc694.",
             "Already running. Click the icon next to the clock (it may be behind ^)."); } }
+        private static string BALLOON_OPTIONS_NOT_USED { get { return UiText.Pick(
+            "\uc774\ubbf8 \uc2e4\ud589 \uc911\uc774\ub77c \uc774\ubc88\uc5d0 \uc900 \uc635\uc158\uc740 \uc4f0\uc9c0 \uc54a\uc558\uc2b5\ub2c8\ub2e4. \uba54\ub274\uc5d0\uc11c \ub3c4\uc6b0\ubbf8\ub97c \uc885\ub8cc\ud55c \ub4a4 \uadf8 \uc635\uc158\uc73c\ub85c \ub2e4\uc2dc \ucf1c\uc138\uc694.",
+            "Already running, so the options of this start were not used. Exit the helper in its menu and start it again with them."); } }
+        private static string BALLOON_PREFS_UNREADABLE { get { return UiText.Pick(
+            "\uc124\uc815 \ud30c\uc77c\uc744 \uc77d\uc9c0 \ubabb\ud574 \uc9c0\uae08\uc740 \uae30\ubcf8\uac12\uc73c\ub85c \ub3d9\uc791\ud569\ub2c8\ub2e4. prefs.json\uc744 \uace0\uce5c \ub4a4 \ub3c4\uc6b0\ubbf8\ub97c \ub2e4\uc2dc \ucf1c\uac70\ub098, \uba54\ub274\uc5d0\uc11c \ub2e4\uc2dc \uace0\ub974\uc138\uc694(\uc608\uc804 \ud30c\uc77c\uc740 prefs.json.bad\ub85c \ub0a8\uaca8 \ub461\ub2c8\ub2e4).",
+            "The settings file could not be read, so the defaults apply for now. Correct prefs.json and start the helper again, or choose your settings in the menu (the old file is then kept as prefs.json.bad)."); } }
         private static string BALLOON_SAVE_FAILED { get { return UiText.Pick(
             "\uc124\uc815\uc744 \ud30c\uc77c\uc5d0 \uc800\uc7a5\ud558\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4. \uc9c0\uae08\uc740 \uc801\uc6a9\ub418\uc9c0\ub9cc \ub3c4\uc6b0\ubbf8\ub97c \ub2e4\uc2dc \ucf1c\uba74 \uc608\uc804 \uc124\uc815\uc73c\ub85c \ub3cc\uc544\uac11\ub2c8\ub2e4.",
             "The setting could not be saved. It works now but is lost when the helper starts again."); } }
@@ -2393,7 +2455,6 @@ namespace CloseToTrayHelper
         private const int POLICY_INTERVAL_MS = 60000;
         private const int REHIDE_GRACE_MS = 90000;
         private const int REHIDE_AFTER_WINDOW_MS = 30000;
-        private const int PROMPT_WAIT_MS = 1800000;
         private const int LAUNCH_SETTLE_MS = 30000;
         private const int RECHECK_PROCESSES_SECONDS = 60;
         private const string HIDDEN_PROP = "CloseToTrayHelper_Hidden";
@@ -2430,9 +2491,11 @@ namespace CloseToTrayHelper
         private int _cliQuietMinutes;
         private string _language;
         private bool _welcomeShown;
+        private bool _prefsUnreadable;
 
         private long _recheckProcessesAt = 0;
         private readonly Dictionary<int, int> _pidCache = new Dictionary<int, int>();
+        private readonly Dictionary<int, BrowserProcess> _browsers = new Dictionary<int, BrowserProcess>();
         private readonly Dictionary<IntPtr, HiddenEntry> _hidden = new Dictionary<IntPtr, HiddenEntry>();
         private readonly TaskbarBridge _taskbar = new TaskbarBridge();
         private readonly uint _internalHideMsg;
@@ -2459,15 +2522,15 @@ namespace CloseToTrayHelper
         private BroadcastListenerWindow _listener;
         private CloseButtonInterceptor _closeInterceptor;
 
-        private DateTime _suppressHideUntilUtc = DateTime.MinValue;
-        private DateTime _lastLeftClickUtc = DateTime.MinValue;
+        private DateTime _suppressHideUntil = DateTime.MinValue;
+        private DateTime _lastLeftClick = DateTime.MinValue;
         private volatile bool _launchingAside = false;
         private long _launchedTicks = 0;          // a start whose window has not been seen yet
         private bool _showAfterLaunch = false;
         private bool _cleanedUp = false;
 
         private volatile bool _restarting = false;
-        private DateTime _lastPolicyCheckUtc = DateTime.MinValue;
+        private DateTime _lastPolicyCheck = DateTime.MinValue;
         private DateTime _lastBalloonUtc = DateTime.MinValue;
         private long _backoffUntilTicks = 0;
         private long _rehideUntilTicks = 0;
@@ -2513,6 +2576,7 @@ namespace CloseToTrayHelper
             _restartIdleMinutes = Math.Max(1, settings.RestartIdleMinutes);
             _cliQuietMinutes = Math.Max(1, settings.RestartCliQuietMinutes);
             _welcomeShown = settings.WelcomeShown;
+            _prefsUnreadable = settings.PrefsUnreadable;
             // The helper cannot see CLI runs from before it started: its start counts as CLI activity, so the first
             // automatic restart needs a full quiet time (15 minutes unless changed) that this instance has watched.
             _lastCliSeenUtc = DateTime.UtcNow;
@@ -2554,7 +2618,13 @@ namespace CloseToTrayHelper
 
             if (settings.StartAsideNow || _autoStartAside) StartBrowserIntoTray();
 
-            if (!_welcomeShown)
+            if (_prefsUnreadable)
+            {
+                // Not a first start: the file with the user's choices is there, but nobody can read it.
+                _welcomeShown = true;
+                ShowBalloon(BALLOON_PREFS_UNREADABLE);
+            }
+            else if (!_welcomeShown)
             {
                 // Windows 11 puts a new icon behind the ^ button, so say once where it is.
                 _welcomeShown = true;
@@ -2679,9 +2749,9 @@ namespace CloseToTrayHelper
         private void OnTrayMouseClick(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
-            var now = DateTime.UtcNow;
-            if ((now - _lastLeftClickUtc).TotalMilliseconds < 400) return;
-            _lastLeftClickUtc = now;
+            var now = NativeMethods.AwakeTime();
+            if ((now - _lastLeftClick).TotalMilliseconds < 400) return;
+            _lastLeftClick = now;
             ToggleAsideWindows();
         }
 
@@ -2689,7 +2759,7 @@ namespace CloseToTrayHelper
         {
             if (_cleanedUp || hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd)) return;
             if (!_closeToTray || !IsCandidateAsideWindow(hwnd, GetAsideBrowserPids())) return;
-            _suppressHideUntilUtc = DateTime.MinValue;
+            _suppressHideUntil = DateTime.MinValue;
             ApplyHide(hwnd, _mode);
             UpdateTooltip(true);
         }
@@ -2716,6 +2786,9 @@ namespace CloseToTrayHelper
                 case TrayIpcCommand.AlreadyRunning:
                     ShowBalloon(BALLOON_ALREADY, ToolTipIcon.Info);
                     break;
+                case TrayIpcCommand.OptionsNotUsed:
+                    ShowBalloon(BALLOON_OPTIONS_NOT_USED);
+                    break;
                 case TrayIpcCommand.StartBrowser:
                     StartBrowserIntoTray();
                     break;
@@ -2731,7 +2804,7 @@ namespace CloseToTrayHelper
                 if (kv.Value.AppliedMode == HideMode.DeleteTab && NativeMethods.IsWindow(kv.Key))
                 {
                     _taskbar.DeleteTab(kv.Key);
-                    kv.Value.LastEnforcedUtc = DateTime.UtcNow;
+                    kv.Value.LastEnforced = NativeMethods.AwakeTime();
                 }
             }
         }
@@ -2748,6 +2821,11 @@ namespace CloseToTrayHelper
             if (tick >= _recheckProcessesAt)
             {
                 _pidCache.Clear();
+                // An update may rename the program file of a browser that runs. It is still the same process.
+                foreach (var known in _browsers)
+                {
+                    if (NativeMethods.ProcessStartUtc(known.Key) == known.Value.Started) _pidCache[known.Key] = KIND_BROWSER;
+                }
                 _recheckProcessesAt = tick + (long)RECHECK_PROCESSES_SECONDS * Stopwatch.Frequency;
             }
 
@@ -2760,6 +2838,11 @@ namespace CloseToTrayHelper
                 {
                     kind = Outside.Classify(pid);
                     if (kind != KIND_UNKNOWN) _pidCache[pid] = kind;
+                    if (kind == KIND_BROWSER)
+                    {
+                        var seenNow = new BrowserProcess { Started = NativeMethods.ProcessStartUtc(pid), Path = NativeMethods.ImagePath(pid) };
+                        if (seenNow.Started != DateTime.MinValue && !string.IsNullOrEmpty(seenNow.Path)) _browsers[pid] = seenNow;
+                    }
                 }
                 if (kind == KIND_BROWSER) live.Add(pid);
                 else if (kind == KIND_CLI) cli = true;
@@ -2777,7 +2860,11 @@ namespace CloseToTrayHelper
                 {
                     if (!seen.Contains(k)) stale.Add(k);
                 }
-                foreach (var k in stale) _pidCache.Remove(k);
+                foreach (var k in stale)
+                {
+                    _pidCache.Remove(k);
+                    _browsers.Remove(k);
+                }
             }
             return live;
         }
@@ -2785,6 +2872,13 @@ namespace CloseToTrayHelper
         private static bool CheckIsAsideBrowserProcess(Process p)
         {
             return ClassifyAsideProcess(p.Id) == KIND_BROWSER;
+        }
+
+        // The program file as it was named when the browser was first seen: its place stays right after an update.
+        private string BrowserPath(int pid)
+        {
+            BrowserProcess known;
+            return _browsers.TryGetValue(pid, out known) ? known.Path : NativeMethods.ImagePath(pid);
         }
 
         // Classifies a process by its image path, read with PROCESS_QUERY_LIMITED_INFORMATION only. Of the programs
@@ -2873,7 +2967,7 @@ namespace CloseToTrayHelper
             if (_asideExe.Length > 0 && File.Exists(_asideExe)) return;
             foreach (int pid in pids)
             {
-                string path = NativeMethods.ImagePath(pid);
+                string path = BrowserPath(pid);
                 if (string.IsNullOrEmpty(path) || IsUncPath(path) || !File.Exists(path)) continue;
                 _asideExe = path;
                 _storedAsideExe = path;
@@ -2893,7 +2987,9 @@ namespace CloseToTrayHelper
         }
 
         // Hiding and restoring only post requests. ShowWindow would wait for the browser's window thread, and a browser
-        // that hangs would then take the tray menu and the mouse hook with it.
+        // that hangs would then take the tray menu and the mouse hook with it. A window that is hidden completely gets
+        // a mark. Reconcile takes the mark off once the window is visible again: until a busy browser has shown it, it
+        // must still be found, or the next click would start a second browser.
         private void ApplyHide(IntPtr hwnd, HideMode targetMode)
         {
             if (targetMode == HideMode.HideWindow)
@@ -2903,7 +2999,6 @@ namespace CloseToTrayHelper
             }
             else
             {
-                NativeMethods.RemoveProp(hwnd, HIDDEN_PROP);
                 if (!NativeMethods.IsWindowVisible(hwnd))
                 {
                     NativeMethods.ShowWindowAsync(hwnd, NativeMethods.SW_SHOWMINNOACTIVE);
@@ -2915,13 +3010,13 @@ namespace CloseToTrayHelper
                 _taskbar.DeleteTab(hwnd);
             }
 
-            var now = DateTime.UtcNow;
+            var now = NativeMethods.AwakeTime();
             _hidden[hwnd] = new HiddenEntry
             {
                 AppliedMode = targetMode,
                 LastTitle = GetWindowTitleSafe(hwnd),
-                LastEnforcedUtc = now,
-                RequestedUtc = now
+                LastEnforced = now,
+                Requested = now
             };
         }
 
@@ -2933,7 +3028,6 @@ namespace CloseToTrayHelper
             if (invisible)
             {
                 // SW_RESTORE would shrink a maximized window that was hidden while open.
-                NativeMethods.RemoveProp(hwnd, HIDDEN_PROP);
                 NativeMethods.ShowWindowAsync(hwnd,
                     !activate ? NativeMethods.SW_SHOWMINNOACTIVE
                     : NativeMethods.IsIconic(hwnd) ? NativeMethods.SW_RESTORE
@@ -2957,7 +3051,7 @@ namespace CloseToTrayHelper
             Interlocked.Exchange(ref _rehideUntilTicks, 0);
             // During a restart a Show also means: leave the reopened window on screen.
             if (_restarting || RelaunchSettling()) _showAfterRestart = true;
-            _suppressHideUntilUtc = DateTime.UtcNow.AddMilliseconds(1500);
+            _suppressHideUntil = NativeMethods.AwakeTime().AddMilliseconds(1500);
             var pids = GetAsideBrowserPids();
             var wins = EnumAsideMainWindows(pids);
             if (wins.Count == 0 && _hidden.Count == 0)
@@ -2989,7 +3083,7 @@ namespace CloseToTrayHelper
 
         public void HideAllAsideWindows()
         {
-            _suppressHideUntilUtc = DateTime.MinValue;
+            _suppressHideUntil = DateTime.MinValue;
             var pids = GetAsideBrowserPids();
             var wins = EnumAsideMainWindows(pids);
             foreach (var h in wins)
@@ -3107,7 +3201,7 @@ namespace CloseToTrayHelper
 
             var pids = GetAsideBrowserPids();
             var wins = EnumAsideMainWindows(pids);
-            var now = DateTime.UtcNow;
+            var now = NativeMethods.AwakeTime();
 
             // Include windows minimized or hidden by this helper after a launch.
             // An unrelated application or a different installation cannot confirm it.
@@ -3132,13 +3226,15 @@ namespace CloseToTrayHelper
             foreach (var h in wins)
             {
                 HiddenEntry entry;
-                if (_hidden.TryGetValue(h, out entry))
+                _hidden.TryGetValue(h, out entry);
+                bool full = entry != null && entry.AppliedMode == HideMode.HideWindow;
+                bool visible = NativeMethods.IsWindowVisible(h);
+                bool iconic = NativeMethods.IsIconic(h);
+                if (visible && !full) NativeMethods.RemoveProp(h, HIDDEN_PROP);
+                if (entry != null)
                 {
-                    bool full = entry.AppliedMode == HideMode.HideWindow;
-                    bool visible = NativeMethods.IsWindowVisible(h);
-                    bool iconic = NativeMethods.IsIconic(h);
                     var state = HiddenEntry.StateOf(full ? !visible : visible && iconic, entry.Settled,
-                        (now - entry.RequestedUtc).TotalMilliseconds, NativeMethods.IsHungAppWindow(h));
+                        (now - entry.Requested).TotalMilliseconds, NativeMethods.IsHungAppWindow(h));
                     if (state == HiddenState.Waiting) continue;
                     if (state == HiddenState.Away)
                     {
@@ -3146,46 +3242,46 @@ namespace CloseToTrayHelper
                         {
                             string curTitle = GetWindowTitleSafe(h);
                             if (!entry.Settled || shellChanged || curTitle != entry.LastTitle
-                                || (now - entry.LastEnforcedUtc).TotalMilliseconds >= 1500)
+                                || (now - entry.LastEnforced).TotalMilliseconds >= 1500)
                             {
                                 _taskbar.DeleteTab(h);
                                 entry.LastTitle = curTitle;
-                                entry.LastEnforcedUtc = now;
+                                entry.LastEnforced = now;
                             }
                         }
                         entry.Settled = true;
                     }
-                    else if (full && visible && iconic)
+                    else if (full && visible && iconic && now >= _suppressHideUntil)
                     {
-                        ApplyHide(h, HideMode.HideWindow);   // shown again, but only minimized
+                        ApplyHide(h, _mode);   // shown again, but only minimized
                     }
                     else
                     {
                         // The user, or the browser itself, brought the window back.
-                        if (full) NativeMethods.RemoveProp(h, HIDDEN_PROP);
-                        else if (visible) _taskbar.AddTab(h);
+                        if (!full && visible) _taskbar.AddTab(h);
                         _hidden.Remove(h);
                     }
                 }
-                else if (!NativeMethods.IsWindowVisible(h))
+                else if (!visible)
                 {
-                    // Hidden by a helper that did not get to restore it: take it over, so a click brings it back.
+                    // Marked: hidden by a helper that was killed, or asked to show itself while the browser is busy.
+                    // Take it over, so a click brings it back.
                     _hidden[h] = new HiddenEntry
                     {
                         AppliedMode = HideMode.HideWindow,
                         LastTitle = GetWindowTitleSafe(h),
-                        LastEnforcedUtc = now,
-                        RequestedUtc = now,
+                        LastEnforced = now,
+                        Requested = now,
                         Settled = true
                     };
                 }
                 else
                 {
-                    if (now >= _suppressHideUntilUtc && NativeMethods.IsWindowVisible(h) && NativeMethods.IsIconic(h))
+                    if (now >= _suppressHideUntil && iconic)
                     {
                         ApplyHide(h, _mode);
                     }
-                    else if (rehiding && NativeMethods.IsWindowVisible(h) && !NativeMethods.IsIconic(h))
+                    else if (rehiding && !iconic)
                     {
                         // Minimize the reopened window; the next tick hides it like any minimized window. At most
                         // twice per window, so a window the user brings back (taskbar pin, Alt+Tab) stays open. If
@@ -3209,9 +3305,9 @@ namespace CloseToTrayHelper
                 }
             }
 
-            if ((now - _lastPolicyCheckUtc).TotalMilliseconds >= POLICY_INTERVAL_MS)
+            if ((now - _lastPolicyCheck).TotalMilliseconds >= POLICY_INTERVAL_MS)
             {
-                _lastPolicyCheckUtc = now;
+                _lastPolicyCheck = now;
                 try { CheckRestartPolicy(pids, wins, false); }
                 catch (Exception ex) { _lastDecision = "error " + ex.GetType().Name; }
             }
@@ -3375,6 +3471,8 @@ namespace CloseToTrayHelper
         private void SavePrefs(bool tell)
         {
             if (string.IsNullOrEmpty(_prefsPath)) return;
+            // The user may want to correct that file. Only a choice in the menu replaces it, and it is kept as .bad.
+            if (_prefsUnreadable && !tell) return;
             string temp = _prefsPath + ".new";
             try
             {
@@ -3382,8 +3480,9 @@ namespace CloseToTrayHelper
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 // Written next to the old file and then swapped, so a crash never leaves half a file.
                 File.WriteAllText(temp, PrefsJson(), new UTF8Encoding(false));
-                if (File.Exists(_prefsPath)) File.Replace(temp, _prefsPath, null);
+                if (File.Exists(_prefsPath)) File.Replace(temp, _prefsPath, _prefsUnreadable ? _prefsPath + ".bad" : null);
                 else File.Move(temp, _prefsPath);
+                _prefsUnreadable = false;
             }
             catch
             {
@@ -3562,8 +3661,7 @@ namespace CloseToTrayHelper
 
         private void ShowBalloon(string message, ToolTipIcon icon)
         {
-            Outside.Balloon(message);
-            try { if (_tray != null) _tray.ShowBalloonTip(10000, APP_TITLE, message, icon); } catch { }
+            try { if (_tray != null) Outside.Balloon(_tray, APP_TITLE, message, icon); } catch { }
         }
 
         private void AddSignal(int bits)
@@ -3580,7 +3678,7 @@ namespace CloseToTrayHelper
         private void HandleRestartSignals(int signals)
         {
             // The sound probe answered: check the policy again in this pass.
-            if ((signals & SIGNAL_AUDIO_DONE) != 0) _lastPolicyCheckUtc = DateTime.MinValue;
+            if ((signals & SIGNAL_AUDIO_DONE) != 0) _lastPolicyCheck = DateTime.MinValue;
             if ((signals & SIGNAL_SHOW_WINDOW) != 0) ShowAllAsideWindows();
             if ((signals & SIGNAL_BALLOON_FAILED) != 0) ShowBalloon(BALLOON_FAILED);
             else if ((signals & SIGNAL_BALLOON_PROMPT) != 0) ShowBalloon(BALLOON_PROMPT);
@@ -3606,13 +3704,13 @@ namespace CloseToTrayHelper
             return 0;
         }
 
-        // The executable that starts the browser again: the running browser's own image, so the same install comes
+        // The executable that starts the browser again: the running browser's own file, so the same install comes
         // back; when that cannot be read, the configured or detected Aside.exe.
         private string RelaunchExe(int mainPid)
         {
             if (mainPid != 0)
             {
-                string path = NativeMethods.ImagePath(mainPid);
+                string path = BrowserPath(mainPid);
                 if (!string.IsNullOrEmpty(path) && File.Exists(path)) return path;
             }
             if (!string.IsNullOrEmpty(_asideExe) && File.Exists(_asideExe)) return _asideExe;
@@ -3769,13 +3867,13 @@ namespace CloseToTrayHelper
         private const int PROMPT_WINDOWS_GONE = 1;
         private const int PROMPT_STILL_OPEN = 2;
 
-        // Waits up to PROMPT_WAIT_MS for the user's answer. When the windows go away (the user chose to leave, or
+        // Waits up to PromptWaitMs for the user's answer. When the windows go away (the user chose to leave, or
         // closed the browser), the browser is closing: from then on an exit request waits for the relaunch again,
         // and the browser gets SlowExitWaitMs more to finish.
         private int WaitForPromptAnswer(IntPtr mainHandle, HashSet<int> mainOnly)
         {
             var sw = Stopwatch.StartNew();
-            while (sw.ElapsedMilliseconds < PROMPT_WAIT_MS)
+            while (sw.ElapsedMilliseconds < Outside.PromptWaitMs)
             {
                 if (WaitExit(mainHandle, 1000))
                 {
@@ -3801,8 +3899,7 @@ namespace CloseToTrayHelper
             if (_sessionEnded) return true;
             long asked = Interlocked.Read(ref _sessionEndingTicks);
             if (asked == 0) return false;
-            long since = DateTime.UtcNow.Ticks - asked;
-            if (since < 0 || since > TimeSpan.FromMinutes(1).Ticks) return false;
+            if (NativeMethods.AwakeTime().Ticks - asked > TimeSpan.FromMinutes(1).Ticks) return false;
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < SESSION_END_CONFIRM_MS)
             {
@@ -3845,7 +3942,7 @@ namespace CloseToTrayHelper
                     psi.WindowStyle = rehide ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal;
                     // Mark the relaunch before starting (settle time, rehide grace), so even a fast window is caught,
                     // and undo the mark when starting fails, so the Start item works again at once.
-                    long startTicks = DateTime.UtcNow.Ticks;
+                    long startTicks = NativeMethods.AwakeTime().Ticks;
                     _rehideExe = exe;
                     Interlocked.Exchange(ref _relaunchedTicks, startTicks);
                     Interlocked.Exchange(ref _rehideUntilTicks, rehide ? startTicks + TimeSpan.FromMilliseconds(REHIDE_GRACE_MS).Ticks : 0);
@@ -3865,8 +3962,8 @@ namespace CloseToTrayHelper
                 _recovery = recovery;
                 try
                 {
-                    var wait = Stopwatch.StartNew();
-                    while (wait.ElapsedMilliseconds < Outside.RelaunchSettleMs && !_sessionEnded)
+                    // Counted in passes and not by a clock: the PC may go to sleep meanwhile.
+                    for (int left = Outside.RelaunchSettleMs / 100; left > 0 && !_sessionEnded; left--)
                     {
                         if (recovery.Confirmed)
                         {
@@ -3874,7 +3971,7 @@ namespace CloseToTrayHelper
                             if (_showAfterRestart) AddSignal(SIGNAL_SHOW_WINDOW);
                             // From here on a missing window means that the user closed it, not that it is still coming.
                             Interlocked.Exchange(ref _relaunchedTicks, 0);
-                            long end = DateTime.UtcNow.Ticks + TimeSpan.FromMilliseconds(REHIDE_AFTER_WINDOW_MS).Ticks;
+                            long end = NativeMethods.AwakeTime().AddMilliseconds(REHIDE_AFTER_WINDOW_MS).Ticks;
                             long until = Interlocked.Read(ref _rehideUntilTicks);
                             if (until > end) Interlocked.CompareExchange(ref _rehideUntilTicks, end, until);
                             return true;
@@ -3912,7 +4009,7 @@ namespace CloseToTrayHelper
         private bool RelaunchSettling()
         {
             long t = Interlocked.Read(ref _relaunchedTicks);
-            return t != 0 && DateTime.UtcNow.Ticks - t < TimeSpan.FromMilliseconds(Outside.RelaunchSettleMs).Ticks;
+            return t != 0 && NativeMethods.AwakeTime().Ticks - t < TimeSpan.FromMilliseconds(Outside.RelaunchSettleMs).Ticks;
         }
 
         // The same after an ordinary start. A browser that runs but has no window yet (the first start after sign-in
@@ -3921,7 +4018,7 @@ namespace CloseToTrayHelper
         {
             long t = Interlocked.Read(ref _launchedTicks);
             int limit = running ? Math.Max(LAUNCH_SETTLE_MS, Outside.RelaunchSettleMs) : LAUNCH_SETTLE_MS;
-            return t != 0 && DateTime.UtcNow.Ticks - t < TimeSpan.FromMilliseconds(limit).Ticks;
+            return t != 0 && NativeMethods.AwakeTime().Ticks - t < TimeSpan.FromMilliseconds(limit).Ticks;
         }
 
         // Starts the browser. show = true (a click on the tray icon, -Show, -Toggle) leaves its window on screen;
@@ -3953,7 +4050,7 @@ namespace CloseToTrayHelper
             string exe = _asideExe;
             _launchingAside = true;
             _showAfterLaunch = show;
-            Interlocked.Exchange(ref _launchedTicks, DateTime.UtcNow.Ticks);
+            Interlocked.Exchange(ref _launchedTicks, NativeMethods.AwakeTime().Ticks);
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try
@@ -3979,7 +4076,7 @@ namespace CloseToTrayHelper
                         psi.WindowStyle = show ? ProcessWindowStyle.Normal : ProcessWindowStyle.Minimized;
                         using (Outside.Start(psi)) { }
                     }
-                    Interlocked.Exchange(ref _launchedTicks, DateTime.UtcNow.Ticks);
+                    Interlocked.Exchange(ref _launchedTicks, NativeMethods.AwakeTime().Ticks);
                 }
                 catch
                 {
@@ -4048,7 +4145,7 @@ namespace CloseToTrayHelper
         // stopping happen in OnSessionEnded, once Windows confirms, so a cancelled sign-out leaves a working helper.
         private void OnSessionEnding(object sender, SessionEndingEventArgs e)
         {
-            Interlocked.Exchange(ref _sessionEndingTicks, DateTime.UtcNow.Ticks);
+            Interlocked.Exchange(ref _sessionEndingTicks, NativeMethods.AwakeTime().Ticks);
         }
 
         private void OnSessionEnded(object sender, SessionEndedEventArgs e)
@@ -4380,6 +4477,7 @@ function New-TraySettings($Prefs) {
     $settings.RestartIdleMinutes = $Prefs.restartIdleMinutes
     $settings.RestartCliQuietMinutes = $Prefs.restartCliQuietMinutes
     $settings.WelcomeShown = $Prefs.welcomeShown
+    $settings.PrefsUnreadable = $Prefs.unreadable
     $settings.StartAsideNow = [bool]$StartAside
     return $settings
 }
@@ -4427,7 +4525,7 @@ if ($PolicyTest) {
             language = [string]$prefs.language
             aside_exe = [string]$prefs.asideExe
         }
-        settings = ($settings | Select-Object -Property * -ExcludeProperty Mode, StartupDir, LauncherVbs, PrefsPath, AsideUpScript)
+        settings = ($settings | Select-Object -Property * -ExcludeProperty Mode)
         mode = [string]$settings.Mode
     }
     Out-Result $res ("[close-to-tray] policy-test ok=$ok cases=$($kv['cases']) failed=$($kv['failed'])")
@@ -4510,11 +4608,13 @@ $createdNew = $false
 $mutex = New-Object System.Threading.Mutex($true, [CloseToTrayHelper.AsideIpc]::MutexName, [ref]$createdNew)
 if (-not $createdNew) {
     $mutex.Dispose()
-    # A helper runs already. Let it show where its icon is, or start the browser if that was asked for.
-    $ask = if ($StartAside) { [CloseToTrayHelper.TrayIpcCommand]::StartBrowser } else { [CloseToTrayHelper.TrayIpcCommand]::AlreadyRunning }
-    [void][CloseToTrayHelper.AsideIpc]::SendCommand($ask)
+    # A helper runs already. Let it show where its icon is, or start the browser if that was asked for. The launcher has
+    # no console, so the running helper also tells that options were not used.
     $ignored = @('Mode', 'CloseToTray', 'NoCloseToTray', 'Language', 'AsideExe', 'AsideUpScript', 'PrefsPath', 'StartupDir' |
         Where-Object { $PSBoundParameters.ContainsKey($_) })
+    if ($StartAside) { [void][CloseToTrayHelper.AsideIpc]::SendCommand([CloseToTrayHelper.TrayIpcCommand]::StartBrowser) }
+    if ($ignored.Count) { [void][CloseToTrayHelper.AsideIpc]::SendCommand([CloseToTrayHelper.TrayIpcCommand]::OptionsNotUsed) }
+    elseif (!$StartAside) { [void][CloseToTrayHelper.AsideIpc]::SendCommand([CloseToTrayHelper.TrayIpcCommand]::AlreadyRunning) }
     $line = '[close-to-tray] already running'
     if ($ignored.Count) { $line += '; not applied: -' + ($ignored -join ', -') + '. Use the tray menu, or -Stop and start it again.' }
     Out-Result ([ordered]@{ action = 'already-running'; ignored = $ignored }) $line
