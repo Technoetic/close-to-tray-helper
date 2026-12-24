@@ -1,4 +1,8 @@
-"""Build a deterministic slim Windows release ZIP and SHA256SUMS.txt."""
+"""Build a deterministic slim Windows release ZIP and SHA256SUMS.txt.
+
+The version comes from $HelperVersion in close-to-tray.ps1. The same commit gives the same bytes with Python 3.12;
+another Python version can bring another zlib, which may compress to other bytes.
+"""
 from __future__ import annotations
 
 import argparse
@@ -6,11 +10,13 @@ import datetime
 import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+PROJECT = "Technoetic/close-to-tray-helper"
 
 RELEASE_FILES = (
     "install.cmd",
@@ -27,6 +33,22 @@ RELEASE_FILES = (
     ".agents/skills/aside-repl/scripts/run_repl.py",
     ".agents/skills/aside-repl/examples/readme-title.js",
 )
+
+
+def helper_version(repo: Path = REPO_ROOT) -> str:
+    """The version that the helper shows to its users."""
+    text = (repo / "close-to-tray.ps1").read_text(encoding="ascii")
+    found = re.findall(r"^\$HelperVersion = '(\d+\.\d+\.\d+)'$", text, re.M)
+    if len(found) != 1:
+        raise ValueError("close-to-tray.ps1 must set $HelperVersion once")
+    return found[0]
+
+
+def online_links(text: str, version: str) -> str:
+    """The ZIP has no docs folder, so its documents point to the files of the same version on GitHub."""
+    text = re.sub(r'((?:src|srcset)=")(docs/)', rf"\1https://raw.githubusercontent.com/{PROJECT}/v{version}/\2", text)
+    text = re.sub(r"(!\[[^\]]*\]\()(docs/)", rf"\1https://raw.githubusercontent.com/{PROJECT}/v{version}/\2", text)
+    return re.sub(r"(\]\()((?:docs|tests|tools)/)", rf"\1https://github.com/{PROJECT}/blob/v{version}/\2", text)
 
 
 def resolve_source_date_epoch(repo: Path) -> int:
@@ -46,9 +68,9 @@ def resolve_source_date_epoch(repo: Path) -> int:
     return 1700000000
 
 
-def build_release_bundle(version: str, out_dir: Path, repo: Path = REPO_ROOT) -> tuple[Path, Path, str]:
-    clean_ver = version.lstrip("v")
-    prefix = f"close-to-tray-helper-{clean_ver}"
+def build_release_bundle(out_dir: Path, repo: Path = REPO_ROOT) -> tuple[Path, Path, str]:
+    version = helper_version(repo)
+    prefix = f"close-to-tray-helper-{version}"
     zip_name = f"{prefix}-windows.zip"
     out_dir.mkdir(parents=True, exist_ok=True)
     zip_path = out_dir / zip_name
@@ -65,7 +87,10 @@ def build_release_bundle(version: str, out_dir: Path, repo: Path = REPO_ROOT) ->
                 raise FileNotFoundError(f"Missing release file: {rel}")
             # All shipped files are text. Produce the same bytes for Windows
             # regardless of the builder's Git checkout line-ending setting.
-            data = src.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+            data = src.read_bytes().replace(b"\r\n", b"\n")
+            if rel in ("README.md", "README.ko.md", "SECURITY.md"):
+                data = online_links(data.decode("utf-8"), version).encode("utf-8")
+            data = data.replace(b"\n", b"\r\n")
             info = zipfile.ZipInfo(filename=f"{prefix}/{rel}", date_time=zip_date)
             info.compress_type = zipfile.ZIP_DEFLATED
             info.create_system = 3  # Unix permissions metadata for deterministic builds
@@ -78,11 +103,13 @@ def build_release_bundle(version: str, out_dir: Path, repo: Path = REPO_ROOT) ->
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", required=True, help="Release version (e.g. v0.4.1)")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--tag", help="Release tag; the build stops when it does not match the version of the script")
     parser.add_argument("--out", type=Path, required=True, help="Output directory")
     args = parser.parse_args(argv)
-    zip_path, sums_path, digest = build_release_bundle(args.version, args.out)
+    if args.tag and args.tag != f"v{helper_version()}":
+        parser.error(f"the tag {args.tag} does not match version {helper_version()} in close-to-tray.ps1")
+    zip_path, sums_path, digest = build_release_bundle(args.out)
     print(f"Built {zip_path.name} ({zip_path.stat().st_size} bytes, sha256={digest})")
     print(f"Wrote {sums_path.name}")
     return 0

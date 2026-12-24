@@ -14,32 +14,76 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  ci:
-    name: Windows unit tests and release bundle check
-    runs-on: windows-latest
-    timeout-minutes: 15
+  tests:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Server 2022 has the taskbar and the window frames of Windows 10. windows-11-arm is a real Windows 11.
+          - { os: windows-2022, python: '3.9' }
+          - { os: windows-2025, python: '3.14' }
+          - { os: windows-11-arm, python: '3.13' }
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.12'
-
-      - name: Run Windows unit, installer, REPL runner, and release bundle tests
+          python-version: ${{ matrix.python }}
+      - name: Controller, settings, installer, uninstaller, REPL runner and release bundle
         env:
-          CI: '1'
+          CLOSE_TO_TRAY_SELFTEST: '1'
         run: python -m unittest discover -s tests -v
 
-      - name: Build and verify deterministic slim release ZIP
+  broken-copies:
+    name: Tests notice broken copies (${{ matrix.part }})
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['1/3', '2/3', '3/3']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Break one thing at a time; the named tests have to fail
+        run: python tests/broken_copies.py --part ${{ matrix.part }}
+
+  # The branch rules ask for this job by name. It runs even when another job failed, because GitHub counts a
+  # skipped required check as passed.
+  ci:
+    name: Windows unit tests and release bundle check
+    needs: [tests, broken-copies]
+    if: always()
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Every other job has passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          python tools/build_release_zip.py --version v0.4.1 --out dist
+          "Results: $env:RESULTS"
+          if (@($env:RESULTS -split ' ' | Where-Object { $_ -cne 'success' }).Count) { throw 'Another job did not pass.' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The release ZIP is built with this Python version: another zlib can compress to other bytes.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Build the release ZIP and check its SHA-256
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -ceq 'tag') { '--tag', $env:GITHUB_REF_NAME } else { @() }
+          python tools/build_release_zip.py @tag --out dist
           if ($LASTEXITCODE) { throw "Release build failed" }
-          $digest = (Get-FileHash dist/close-to-tray-helper-0.4.1-windows.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ((Get-Content dist/SHA256SUMS.txt -Raw).Trim() -cne "$digest  close-to-tray-helper-0.4.1-windows.zip") {
-            throw "Release SHA-256 mismatch"
-          }
+          $zip = Get-Item dist/close-to-tray-helper-*-windows.zip
+          $digest = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content dist/SHA256SUMS.txt -Raw).Trim() -cne "$digest  $($zip.Name)") { throw "Release SHA-256 mismatch" }
           Get-Content dist/SHA256SUMS.txt
