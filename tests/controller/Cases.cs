@@ -275,12 +275,19 @@ namespace CloseToTrayHelper.Tests
         {
             T result = default(T);
             Exception error = null;
-            var wait = _door.BeginInvoke(new Action(() =>
+            IAsyncResult wait;
+            try
             {
-                try { result = work(); }
-                catch (Exception ex) { error = ex; }
-            }));
-            if (!wait.AsyncWaitHandle.WaitOne(limitMs)) throw new Failed("the helper did not answer within " + limitMs + " ms");
+                wait = _door.BeginInvoke(new Action(() =>
+                {
+                    try { result = work(); }
+                    catch (Exception ex) { error = ex; }
+                }));
+            }
+            catch (InvalidOperationException) { throw new Failed("the helper has ended"); }
+            int first = WaitHandle.WaitAny(new[] { wait.AsyncWaitHandle, _ended }, limitMs);
+            if (first == WaitHandle.WaitTimeout) throw new Failed("the helper did not answer within " + limitMs + " ms");
+            if (first == 1 && !wait.IsCompleted) throw new Failed("the helper has ended");
             if (error != null) throw new Failed("on the helper's thread: " + (error.InnerException ?? error).Message);
             return result;
         }
@@ -514,10 +521,13 @@ namespace CloseToTrayHelper.Tests
         public void Dispose()
         {
             if (Ended) return;
-            Set("_restartCritical", false);
-            Set("_exitPending", false);
-            try { On(() => { _context.RequestExit(); return 0; }); }
-            catch (Failed) { }
+            try
+            {
+                Set("_restartCritical", false);
+                Set("_exitPending", false);
+                On(() => { _context.RequestExit(); return 0; });
+            }
+            catch (Failed) { }   // it is ending at this very moment
             _ended.WaitOne(8000);
         }
     }
@@ -693,14 +703,18 @@ namespace CloseToTrayHelper.Tests
         public void Dispose()
         {
             World.OnStart = null;
-            if (Helper != null) Helper.Dispose();
-            foreach (var window in _windows) window.Destroy();
-            foreach (var process in _processes)
+            try { if (Helper != null) Helper.Dispose(); }
+            finally
             {
-                try { if (!process.HasExited) process.Kill(); }
-                catch (InvalidOperationException) { }
-                catch (System.ComponentModel.Win32Exception) { }
-                process.Dispose();
+                // Whatever happened: a window that stays would be a second browser window for every later case.
+                foreach (var window in _windows) window.Destroy();
+                foreach (var process in _processes)
+                {
+                    try { if (!process.HasExited) process.Kill(); }
+                    catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
+                    process.Dispose();
+                }
             }
         }
     }
@@ -781,6 +795,7 @@ namespace CloseToTrayHelper.Tests
                 Check.That(!BrowserWindow.TaskbarWasTold("remove", ""), "the icon stays while the helper runs");
                 s.Helper.Command(TrayIpcCommand.Stop);
                 Check.Until(() => BrowserWindow.TaskbarWasTold("remove", ""), "the icon goes with the helper");
+                Check.Until(() => s.Helper.Ended, "the helper ends");
             }
         }
 

@@ -471,7 +471,7 @@ def run(entry: tuple) -> tuple[str, bool, str, float]:
             reasons = re.findall(r"^(?:AssertionError|desktop\.DesktopError): (?:False is not true : )?(.+)", output, re.M)
             if not broken:
                 ok = ok and done.returncode == 0
-                notes.append(f"{test}: " + ("passed" if done.returncode == 0 else "FAILED\n" + output[-2500:]))
+                notes.append(f"{test}: " + ("passed" if done.returncode == 0 else f"FAILED {' '.join(failed + errors)}\n{output[-2500:]}"))
             elif errors or NO_RESULT in output:
                 ok = False
                 notes.append(f"{test}: did not run to the end, so it proves nothing\n{output[-1500:]}")
