@@ -17,7 +17,7 @@ jobs:
   tests:
     name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -33,10 +33,57 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - name: Controller, settings, installer, uninstaller, REPL runner and release bundle
+      - name: End the first-run page that covers the screen
+        if: matrix.os == 'windows-11-arm'
+        shell: powershell
+        run: ./tests/desktop/end-first-run.ps1
+      - name: Controller, settings, installer, uninstaller, REPL runner, documents and release bundle
         env:
           CLOSE_TO_TRAY_SELFTEST: '1'
         run: python -m unittest discover -s tests -v
+
+  desktop:
+    name: Real desktop (${{ matrix.group }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, group: clicks }
+          - { os: windows-2025, group: recovery }
+          - { os: windows-2025, group: restart }
+          - { os: windows-2025, group: restart-off }
+          - { os: windows-2025, group: repeat }
+          - { os: windows-2022, group: smoke }
+          - { os: windows-2022, group: repeat }
+          - { os: windows-11-arm, group: smoke }
+          - { os: windows-11-arm, group: repeat }
+    env:
+      CLOSE_TO_TRAY_DESKTOP: '1'
+      CTT_GROUP: ${{ matrix.group }}
+      CTT_REPEAT: ${{ matrix.group == 'repeat' && '20' || '' }}
+      CTT_ARTIFACTS: ${{ github.workspace }}/screens
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: End the first-run page that covers the screen
+        if: matrix.os == 'windows-11-arm'
+        shell: powershell
+        run: ./tests/desktop/end-first-run.ps1
+      - name: Click, minimize, restart and upgrade with a real mouse and a stand-in for the browser
+        run: python -m unittest discover -s tests -p test_desktop.py -v
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: screens-${{ matrix.os }}-${{ matrix.group }}
+          path: screens
+          if-no-files-found: ignore
 
   broken-copies:
     name: Tests notice broken copies (${{ matrix.part }})
@@ -60,7 +107,7 @@ jobs:
   # skipped required check as passed.
   ci:
     name: Windows unit tests and release bundle check
-    needs: [tests, broken-copies]
+    needs: [tests, desktop, broken-copies]
     if: always()
     runs-on: windows-latest
     timeout-minutes: 10

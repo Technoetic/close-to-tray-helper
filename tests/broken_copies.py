@@ -23,6 +23,9 @@ import separate_desktop
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 TRAY = "close-to-tray.ps1"
+INSTALL = "install.ps1"
+UNINSTALL = "uninstall.ps1"
+RUNNER = ".agents/skills/aside-repl/scripts/run_repl.py"
 AT_ONCE = int(os.environ.get("BROKEN_COPIES_AT_ONCE", "3"))
 NO_RESULT = "no result for this case"
 
@@ -33,6 +36,14 @@ SETTINGS = ["test_close_to_tray.TestCloseToTray.test_every_setting_is_handed_ove
 
 def cases(*names: str) -> list[str]:
     return ["test_controller.TestController.test_" + name for name in names]
+
+
+def install(*names: str) -> list[str]:
+    return ["test_install.TestBundleInstall.test_" + name for name in names]
+
+
+def runner(*names: str) -> list[str]:
+    return ["test_run_repl.TestRunRepl.test_" + name for name in names]
 
 
 X = "X_of_the_only_window_hides_it_and_the_icon_brings_it_back"
@@ -131,6 +142,42 @@ BROKEN = [
      "waits for the wrong number of minutes"),
     ("setting-save-failure-not-told", TRAY, "                if (tell) ShowBalloon(BALLOON_SAVE_FAILED);\n", "",
      cases("Setting_that_cannot_be_saved_is_told"), "a choice is lost without a word"),
+    # Installer and uninstaller
+    ("install-overwrites-edited-file", INSTALL, "            if ($before -notin $known) {\n", "            if ($false) {\n",
+     install("edited_app_file_blocks_the_entire_upgrade", "foreign_skill_in_an_explicit_directory_blocks_before_anything_is_changed"),
+     "a file that the user edited is lost"),
+    ("install-overwrites-file-edited-meanwhile", INSTALL,
+     '        if ((Get-Digest $Path $StopAt) -ne $Before) { throw "File changed during installation: $Path" }\n', "",
+     install("file_changed_after_the_last_check_is_not_overwritten"), "a file that the user edits during the update is lost"),
+    ("install-accepts-a-changed-source", INSTALL,
+     '        if ($Source -and (Get-Digest $temp $StopAt) -ne $After) { throw "Source changed: $Source" }\n', "",
+     install("release_file_changed_after_planning_is_not_installed"), "installs a file that nobody checked"),
+    ("install-forgets-the-old-default", INSTALL, "    Save-OldRestartDefault $appPlan\n", "",
+     install("update_keeps_automatic_restart_on_for_existing_users"), "an update switches automatic restart off without asking"),
+    ("install-switches-restart-on-again", INSTALL,
+     "if ('autoRestart' -in (Get-PropertyNames $current) -and $current.autoRestart -is [bool]) { return }", "if ($false) { return }",
+     install("update_changes_only_the_restart_key"), "an update restarts the browser of someone who had switched that off"),
+    ("running-helper-not-found", UNINSTALL, "FindWindow([NullString]::Value, ", "FindWindow($null, ",
+     install("restart_replaces_a_running_helper", "uninstall_stops_its_running_helper"), "the old helper goes on running after an update (as in v0.4.1)"),
+    ("uninstall-ends-another-helper", UNINSTALL, "        IsOwn = $named -eq $script -or [BundleNative]::IsSameFile($named, $script)\n", "        IsOwn = $true\n",
+     install("helper_from_another_folder_is_left_alone"), "ends the helper of another installation"),
+    ("uninstall-deletes-edited-file", UNINSTALL, "if ($curHash -and !$Force -and $curHash -notin $known) {", "if ($false) {",
+     install("uninstall_self_deletes_preserves_user_files_and_guards_edits"), "a file that the user edited is lost"),
+    ("uninstall-trusts-any-list", UNINSTALL, "if ($state.appDir -isnot [string] -or $state.appDir -ne $Owner) {", "if ($false) {",
+     install("copied_app_manifest_and_shared_skills_rejected"), "removes the skills of another installation"),
+    # Runner of the skill
+    ("runner-starts-a-planted-program", RUNNER, "        if not absolute:\n            continue\n", "",
+     runner("current_folder_and_relative_path_entries_are_not_searched"), "starts an aside.cmd that lies in a downloaded folder"),
+    ("runner-lets-cmd-run-the-script", RUNNER, "        if problem:\n            parser.exit(2, problem)\n", "",
+     runner("refused_batch_script_runs_nothing"), "a part of the script runs as a Windows command"),
+    ("runner-overwrites-an-earlier-result", RUNNER, '        out = stdout.open("xb")\n', '        out = stdout.open("wb")\n',
+     runner("out_never_overwrites_results_of_a_second_call"), "two calls with the same folder mix their results"),
+    ("runner-timeout-looks-fine", RUNNER, "            timed_out = True\n            exit_code = 124\n", "            timed_out = True\n            exit_code = 0\n",
+     runner("timeout_enforced_with_exit_124"), "a call that ran out of time is reported as done"),
+    ("runner-does-not-wait-for-the-output", RUNNER, "                wait_for_tree(deadline)\n", "",
+     runner("waits_for_successful_child_after_cmd_shim_exits"), "the end of the output is missing"),
+    ("runner-killed-leaves-the-script", RUNNER, "limits = ExtendedLimits(flags=0x2000)", "limits = ExtendedLimits(flags=0)",
+     runner("killing_only_the_runner_ends_the_cli_and_its_child"), "a script goes on although its caller is gone"),
 ]
 
 SAME_BEHAVIOUR = [

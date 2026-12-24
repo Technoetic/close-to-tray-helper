@@ -1354,9 +1354,18 @@ namespace CloseToTrayHelper.Tests
                 var browser = s.StartBrowser("-SharedMB 100", "");
                 var w = s.WindowOf(browser);
                 s.Start();
+                bool measured;
+                using (var self = Process.GetCurrentProcess()) measured = MemoryProbe.SharedCommit(self.Id) >= 0;
+                if (!measured)
+                {
+                    // Windows Server 2022 and older versions of Windows 10 do not report this memory. The helper has to
+                    // say so, and hours take the place of the memory.
+                    Check.Same("unmeasurable", s.Helper.Decide(), "without a number from Windows");
+                    s.Helper.Set("_restartAfterHours", 0.0001);
+                }
                 Check.Same("window-open", s.Helper.Decide(), "with an open window");
                 Check.That(s.Helper.Item("_miRestartInfo", i => i.Text).Contains("hide the window"), "the menu says what is missing");
-                Check.That(s.Helper.Item("_miMemInfo", i => i.Text).Contains("0.1 GB"), "the menu shows the memory");
+                Check.That(s.Helper.Item("_miMemInfo", i => i.Text).Contains(measured ? "0.1 GB" : "cannot be measured"), "the menu shows the memory");
                 s.Helper.Command(TrayIpcCommand.Hide);
                 Check.Until(() => w.ButtonHidden, "hidden");
                 World.Idle = 599;
@@ -1374,7 +1383,7 @@ namespace CloseToTrayHelper.Tests
                 var second = s.WindowOf(again());
                 Check.Until(() => second.ButtonHidden, "the new window goes to the tray");
                 Check.That(browser.HasExited, "the old browser ended");
-                Check.Until(() => World.Told("was restarted"), "the user is told");
+                Check.Until(() => World.Told(measured ? "was restarted (it was holding 0.1 GB)." : "was restarted. "), "the user is told");
                 Check.Same("backoff", Later(s), "right after a restart");
             }
         }
