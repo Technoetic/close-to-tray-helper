@@ -41,7 +41,7 @@ RELEASE_URL = "https://github.com/Technoetic/close-to-tray-helper/releases/downl
 
 # Case numbers per job. Every case is in exactly one group; "smoke" repeats some for other Windows images.
 GROUPS = {
-    "clicks": ["01", "02", "03", "04a", "04b", "05a", "05b", "06", "08a", "09a", "09b"],
+    "clicks": ["01", "02", "03", "04a", "04b", "05a", "05b", "06", "08a", "09a", "09b", "21", "22"],
     "recovery": ["07", "08b", "10", "11", "16", "17", "18", "20"],
     "restart": ["13", "14", "15", "19"],
     "restart-off": ["12a", "12b", "12c"],
@@ -567,10 +567,12 @@ class DesktopTests(DesktopCase):
     @desktop_case
     def test_13_automatic_restart_reopens_the_browser_in_the_tray(self):
         subprocess.run([desktop.POWERSHELL, "-NoProfile", "-Command", "Start-Service Audiosrv"], check=True)
-        window = self.start_large_browser_in_tray({"autoRestart": True, **self.RESTART})
+        window = self.start_large_browser_in_tray({"autoRestart": True, **self.RESTART, "restartIdleMinutes": 2})
         hidden = time.monotonic()
-        wait_for(lambda: self.browser.events("close"), 240, "the browser is asked to close", 0.5)
-        print(f"asked to close {time.monotonic() - hidden:.0f} s after it was hidden")
+        wait_for(lambda: self.browser.events("close"), 300, "the browser is asked to close", 0.5)
+        idle = desktop.idle_seconds()
+        print(f"asked to close {time.monotonic() - hidden:.0f} s after it was hidden, {idle:.0f} s after the last input")
+        self.assertGreaterEqual(idle, 120, "the browser was closed although somebody was there")
         wait_for(lambda: len(self.browser.events("start")) == 2, 30, "the browser is started again")
         self.assertIn("--restore-last-session", self.browser.events("start")[1][3])
         self.assertEqual(self.browser.events("exit")[0][1], self.browser.events("start")[0][1])
@@ -678,6 +680,32 @@ class DesktopTests(DesktopCase):
         self.wait_taskbar(1)
         self.not_closed(window)
 
+    # What the helper asks Windows for
+
+    @desktop_case
+    def test_21_self_test_passes_on_a_visible_desktop(self):
+        self.make_browser()
+        answer = self.make_helper().run("-SelfTest")
+        self.assertTrue(answer["self_test_ok"], answer)
+
+    @desktop_case
+    def test_22_full_screen_program_is_recognized(self):
+        program = subprocess.Popen(
+            [desktop.POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-File", str(HERE / "desktop" / "full-screen.ps1"),
+             "-Script", str(REPO / "close-to-tray.ps1"), "-PrefsPath", str(self.work / "prefs.json")],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(program.wait)
+        self.addCleanup(program.kill)
+        answers = {}
+        for line in program.stdout:
+            print("full-screen.ps1:", line.rstrip())
+            name, _, value = line.strip().partition(" ")
+            answers[name] = value
+            if name == "window":
+                desktop.click(600, 400, on=int(value))
+        answers.pop("window", None)
+        self.assertEqual(answers, {"before": "False", "during": "True", "after": "False"})
+
     # Cost
 
     @desktop_case
@@ -772,6 +800,8 @@ class SelectionTests(unittest.TestCase):
 
 def load_tests(loader, tests, pattern):
     group, wanted = os.environ.get("CTT_GROUP"), os.environ.get("CTT_CASES", "").split()
+    if group and not (ENABLED and (REPEAT or group != "repeat")):
+        raise RuntimeError("CTT_GROUP asks for desktop tests, but CLOSE_TO_TRAY_DESKTOP or CTT_REPEAT would skip them")
     if group == "repeat":
         return loader.loadTestsFromTestCase(RepeatedClicks)
     if group:

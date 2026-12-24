@@ -408,6 +408,15 @@ class TestBundleInstall(unittest.TestCase):
         self.assertFalse((self.skills[1] / "SKILL.md").exists())
         self.assertFalse((self.skills[2]).exists())
 
+    def test_uninstall_keeps_the_settings_when_asked(self):
+        prefs = self.app.parent / "prefs.json"
+        for options, kept in ((["-KeepPrefs"], True), ([], False)):
+            self.install("-AppOnly")
+            prefs.write_bytes(b'{"mode":"HideWindow"}')
+            self.uninstall("-StartupDir", self.startup, *options)
+            self.assertFalse(self.app.exists())
+            self.assertEqual(prefs.read_bytes() if prefs.exists() else None, b'{"mode":"HideWindow"}' if kept else None)
+
     def test_custom_uninstaller_remembers_skills_and_preserves_other_install(self):
         self.install("-AllHosts")
         prefs = self.app.parent / "prefs.json"
@@ -424,6 +433,7 @@ class TestBundleInstall(unittest.TestCase):
         self.assertFalse(app.exists())
         self.assertFalse((skills / "aside-repl").exists())
         self.assertEqual(self.installed_files(), before)
+        self.assertTrue(shortcut.exists())
         self.assertEqual(shortcut.read_bytes(), link)
         self.assertEqual(prefs.read_bytes(), b"keep preferences")
 

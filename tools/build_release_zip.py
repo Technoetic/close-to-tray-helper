@@ -1,7 +1,8 @@
 """Build a deterministic slim Windows release ZIP and SHA256SUMS.txt.
 
 The version comes from $HelperVersion in close-to-tray.ps1. The same commit gives the same bytes with Python 3.12;
-another Python version can bring another zlib, which may compress to other bytes.
+another Python version can bring another zlib, which may compress to other bytes. With --tag the files have to be
+committed, so that a release holds what its tag names.
 """
 from __future__ import annotations
 
@@ -42,6 +43,12 @@ def helper_version(repo: Path = REPO_ROOT) -> str:
     if len(found) != 1:
         raise ValueError("close-to-tray.ps1 must set $HelperVersion once")
     return found[0]
+
+
+def uncommitted_files(repo: Path) -> list[str]:
+    """The release files that differ from the last commit."""
+    lines = subprocess.check_output(["git", "-C", str(repo), "status", "--porcelain", "--", *RELEASE_FILES], text=True)
+    return [line[3:] for line in lines.splitlines()]
 
 
 def online_links(text: str, version: str) -> str:
@@ -109,6 +116,9 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.tag and args.tag != f"v{helper_version()}":
         parser.error(f"the tag {args.tag} does not match version {helper_version()} in close-to-tray.ps1")
+    changed = uncommitted_files(REPO_ROOT) if args.tag else []
+    if changed:
+        parser.error(f"commit these files first: {', '.join(changed)}")
     zip_path, sums_path, digest = build_release_bundle(args.out)
     print(f"Built {zip_path.name} ({zip_path.stat().st_size} bytes, sha256={digest})")
     print(f"Wrote {sums_path.name}")

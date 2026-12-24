@@ -236,7 +236,7 @@ python -m unittest discover -s tests -v
 python tests/broken_copies.py
 ```
 
-첫 줄은 진짜 제어 코드를 진짜 창에 대고 돌리되, 화면에 보이지 않는 별도 데스크톱에서 합니다. 그래서 쓰고 있는 도우미나 브라우저를 방해하지 않습니다. 둘째 줄은 도우미, 설치기, 스킬 실행기의 사본을 60가지 넘게 고장 내고, 그때마다 시험이 알아채는지 봅니다. GitHub Actions는 첫 줄을 Windows Server 2022, Windows Server 2025, Windows 11에서, 둘째 줄을 Windows Server 2025에서 돌립니다. 진짜 화면에서 마우스를 움직여 도우미를 조작하는 시험도 합니다(브라우저는 대역).
+첫 줄은 진짜 제어 코드를 진짜 창에 대고 돌리되, 화면에 보이지 않는 별도 데스크톱에서 합니다. 그래서 쓰고 있는 도우미나 브라우저를 방해하지 않습니다. 둘째 줄은 도우미, 설치기, 스킬 실행기의 사본을 90가지 넘게 고장 내고, 그때마다 시험이 알아채는지 봅니다. GitHub Actions는 첫 줄을 Windows Server 2022, Windows Server 2025, Windows 11에서, 둘째 줄을 Windows Server 2025에서 돌립니다. 진짜 화면에서 마우스를 움직여 도우미를 조작하는 시험도 합니다(브라우저는 대역).
 
 실제 Aside와 함께 써 본 것은 Windows 11뿐입니다. Windows 10 PC에서 써 봤다는 보고는 아직 없습니다. 작업 표시줄이 같은 Windows Server 2022에서는 통과합니다. [무엇을 어떻게 시험했나](docs/VISUAL-GUIDE.md#무엇을-시험했나)
 

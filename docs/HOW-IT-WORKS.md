@@ -118,11 +118,13 @@ That is one PC and one run each; yours will differ. The helper looks at a new pr
 
 | What | Where | How |
 |---|---|---|
-| The controller: ×, icon, menu, hiding, restart, refusals, messages, settings | Your PC or GitHub | [`tests/controller`](../tests/controller/Cases.cs) runs the real controller with real windows on a separate, invisible desktop. |
-| Real mouse, taskbar, tray icon, Explorer restart, automatic restart, upgrade and removal | GitHub's Windows machines | [`tests/desktop`](../tests/desktop/) drives a real desktop. The browser is a stand-in with the same kind of window. |
+| The controller: ×, icon, menu, hiding, restart, refusals, messages, settings | Your PC or GitHub | [`tests/controller`](../tests/controller/Cases.cs) runs the real controller with real windows on a separate, invisible desktop. For the restart, the test sets what the helper would measure: idle time, sound, full screen. Reading these from Windows has tests of its own. |
+| Real mouse, taskbar, tray icon, Explorer restart, full-screen programs, automatic restart, upgrade and removal | GitHub's Windows machines | [`tests/desktop`](../tests/desktop/) drives a real desktop. The browser is a stand-in with the same kind of window. |
 | Whether these tests notice mistakes | Your PC or GitHub | [`tests/broken_copies.py`](../tests/broken_copies.py) breaks one thing at a time. A copy that no test notices fails the check. |
 | Installer, uninstaller, skill runner, release ZIP | Your PC or GitHub | [`tests/`](../tests/), with temporary folders. |
 
 **With the real Aside browser** this version was only checked by reading: on Windows 11 it found the close button of an open Aside `2.0.2651.161` window in 8 of 8 tries, and Windows confirmed the spot. Nothing was clicked. The memory restart was tried by hand with v0.3.0 and Aside `1.0.1116.2` on Windows 11: a new browser started about a second after the request, the same 7 tabs came back, and shared memory went from 0.48 GB to 0.12 GB.
+
+**Only on a PC with a sound device:** whether real sound is noticed. That worked on one Windows 11 PC. GitHub's machines have no such device, so there this test ends early.
 
 **Not tested:** a real Windows 10 PC, Aside's behaviour with every page prompt, more than one monitor with different scaling, and remote desktop sessions.

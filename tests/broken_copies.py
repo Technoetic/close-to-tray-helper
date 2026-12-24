@@ -33,6 +33,8 @@ TABLE = ["test_close_to_tray.TestCloseToTray.test_restart_policy_table_passes"]
 PREFS = ["test_close_to_tray.TestCloseToTray.test_restart_prefs_are_validated"]
 SETTINGS = ["test_close_to_tray.TestCloseToTray.test_every_setting_is_handed_over"]
 OPTIONS = ["test_close_to_tray.TestCloseToTray.test_unknown_options_and_stray_words_are_errors"]
+KEPT = ["test_close_to_tray.TestCloseToTray.test_self_test_and_options_that_are_kept"]
+RELEASE = "tools/build_release_zip.py"
 
 
 def cases(*names: str) -> list[str]:
@@ -47,9 +49,20 @@ def runner(*names: str) -> list[str]:
     return ["test_run_repl.TestRunRepl.test_" + name for name in names]
 
 
+def documents(*names: str) -> list[str]:
+    return ["test_documents.TestDocuments.test_" + name for name in names]
+
+
+def release(*names: str) -> list[str]:
+    return ["test_release_bundle.TestReleaseBundle.test_" + name for name in names]
+
+
 X = "X_of_the_only_window_hides_it_and_the_icon_brings_it_back"
 RESTART = "Restart_closes_opens_again_and_goes_back_to_the_tray"
 AUTOMATIC = "Automatic_restart_needs_every_condition"
+SEVERAL = "Two_windows_are_hidden_opened_and_given_back_together"
+OTHERS = "Menus_dialogs_and_other_windows_do_not_count"
+NO_EXIT = "Browser_that_did_not_end_is_not_restarted_automatically_again"
 
 # (name, file, text to replace, replacement, tests that must fail, what the user would notice)
 BROKEN = [
@@ -66,6 +79,18 @@ BROKEN = [
      cases("Click_on_a_window_that_does_not_answer_is_let_through_quickly"), "the mouse stands still while the browser is busy"),
     ("x-old-window-list", TRAY, "            if (_liveWindows != null)\n", "            if (_liveWindows != null && _trackedWindows == null)\n",
      cases("With_two_windows_X_closes_one_and_hides_the_last", "Window_opened_a_moment_ago_counts"), "the last window closes the browser"),
+    ("x-next-release-lost", TRAY, "                    _swallowNextLeftUp = false;\n                    return withinWindow;\n",
+     "                    return withinWindow;\n", cases(X), "the end of the next drag or click is lost"),
+    ("x-menu-counts-as-a-window", TRAY, "            if ((style & NativeMethods.WS_MINIMIZEBOX) == 0) return false;\n", "",
+     cases(OTHERS), "the X closes the browser while one of its menus is open"),
+    ("x-dialog-counts-as-a-window", TRAY, "            if (NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER) != IntPtr.Zero) return false;\n", "",
+     cases(OTHERS), "the X closes the browser while one of its dialogs is open"),
+    ("x-every-class-counts", TRAY, '            if (cn != "Chrome_WidgetWin_1" && cn != "WinUIDesktopWin32WindowClass") return false;\n', "",
+     cases(OTHERS), "the X closes the browser because of a window that is none of its pages"),
+    ("icon-second-click-undoes-the-first", TRAY, "            if ((now - _lastLeftClickUtc).TotalMilliseconds < 400) return;\n", "",
+     cases("Second_click_right_after_the_first_does_not_undo_it"), "two quick clicks seem to do nothing"),
+    ("icon-right-click-hides", TRAY, "            if (e.Button != MouseButtons.Left) return;\n", "",
+     cases("Right_click_on_the_icon_only_opens_the_menu"), "opening the menu hides the browser"),
     ("icon-hides-instead-of-showing", TRAY,
      "            if (_hidden.Count > 0)\n            {\n                ShowAllAsideWindows();\n",
      "            if (_hidden.Count > 0)\n            {\n                HideAllAsideWindows();\n", cases(X), "a click on the icon never brings the window back"),
@@ -76,6 +101,14 @@ BROKEN = [
      cases("Exit_in_the_menu_gives_the_window_back_and_ends"), "the menu item Exit has no effect"),
     ("exit-leaves-windows-hidden", TRAY, "                try { ApplyRestore(kv.Key, kv.Value, false); } catch { }\n", "",
      cases("Exit_in_the_menu_gives_the_window_back_and_ends", "Stop_command_gives_the_window_back_and_ends"), "windows stay lost after the helper ended"),
+    ("exit-gives-only-one-window-back", TRAY, "                try { ApplyRestore(kv.Key, kv.Value, false); } catch { }\n",
+     "                try { ApplyRestore(kv.Key, kv.Value, false); } catch { }\n                break;\n", cases(SEVERAL), "all windows but one stay lost"),
+    ("show-opens-only-one-window", TRAY, "                ApplyRestore(h, entry, true);\n                _hidden.Remove(h);\n",
+     "                ApplyRestore(h, entry, true);\n                _hidden.Remove(h);\n                break;\n", cases(SEVERAL), "only one window comes back"),
+    ("hide-hides-only-one-window", TRAY, "                ApplyHide(h, _mode);\n            }\n            UpdateTooltip(pids.Count > 0);\n",
+     "                ApplyHide(h, _mode);\n                break;\n            }\n            UpdateTooltip(pids.Count > 0);\n", cases(SEVERAL), "only one window is hidden"),
+    ("sign-out-not-noticed", TRAY, "            SystemEvents.SessionEnded += OnSessionEnded;\n", "",
+     cases("Windows_sign_out_gives_the_window_back"), "windows stay hidden when Windows ends"),
     ("sign-out-leaves-windows-hidden", TRAY, "            _sessionEnded = true;\n            RestoreAllOnExit();\n", "            _sessionEnded = true;\n",
      cases("Windows_sign_out_gives_the_window_back"), "windows stay hidden when Windows ends"),
     ("show-command-hides", TRAY,
@@ -114,6 +147,12 @@ BROKEN = [
      TABLE + cases("Restart_is_refused_with_two_windows_or_a_running_tool"), "one of two windows does not come back"),
     ("restart-idle-in-milliseconds", TRAY, "return (int)(unchecked(now - lastInput) / 1000);", "return (int)unchecked(now - lastInput);", TABLE,
      "restarts while the user works"),
+    ("restart-idle-from-the-wrong-side", TRAY, "IdleSecondsBetween(unchecked((uint)Environment.TickCount), info.dwTime)",
+     "IdleSecondsBetween(info.dwTime, unchecked((uint)Environment.TickCount))", cases("Time_since_the_last_input_comes_from_Windows"),
+     "restarts while the user works"),
+    ("restart-full-screen-not-recognized", TRAY, "return state == 2 || state == 3 || state == 4 || state == 7;", "return false;", TABLE,
+     "restarts during a presentation"),
+    ("restart-sound-not-recognized", TRAY, "return sessionState == 1;", "return false;", TABLE, "restarts in the middle of a call"),
     ("restart-idle-ignored", TRAY, "inputs.IdleSeconds = Outside.IdleSeconds();", "inputs.IdleSeconds = int.MaxValue;", cases(AUTOMATIC),
      "restarts while the user works"),
     ("restart-full-screen-ignored", TRAY, "inputs.FullScreenBusy = Outside.FullScreen();", "inputs.FullScreenBusy = false;", cases(AUTOMATIC),
@@ -124,6 +163,15 @@ BROKEN = [
      "restarts with hardly any memory in use"),
     ("restart-tool-ignored", TRAY, "                else if (kind == KIND_CLI) cli = true;\n", "",
      cases("Restart_is_refused_with_two_windows_or_a_running_tool"), "breaks off the work of the command line tool"),
+    ("restart-tool-forgotten-at-once", TRAY, "            if (cli) _lastCliSeenUtc = DateTime.UtcNow;\n", "",
+     cases("Command_line_tool_seen_a_moment_ago_delays_the_restart"), "restarts between two calls of the command line tool"),
+    ("restart-no-pause-after-a-failure", TRAY, 'SetBackoff(result == "restarted" ? COOLDOWN_AFTER_RESTART : BACKOFF_FAILED);',
+     'if (result == "restarted") SetBackoff(COOLDOWN_AFTER_RESTART);', cases("Restart_that_cannot_open_the_browser_is_told"),
+     "tries again every minute"),
+    ("restart-no-pause-when-it-did-not-end", TRAY,
+     "                    if (result == \"no-exit\") AddSignal(SIGNAL_BALLOON_NO_EXIT);\n                    SetBackoff(BACKOFF_FAILED);\n",
+     "                    if (result == \"no-exit\") AddSignal(SIGNAL_BALLOON_NO_EXIT);\n", cases(NO_EXIT), "closes the window again and again"),
+    ("restart-same-browser-again", TRAY, "                    _noExitMainPid = mainPid;\n", "", cases(NO_EXIT), "closes the window every six hours for nothing"),
     ("restart-never-opens-again", TRAY, "                    using (Outside.Start(psi)) { }\n                }\n                catch\n                {\n                    Interlocked.Exchange(ref _relaunchedTicks, 0);\n",
      "                }\n                catch\n                {\n                    Interlocked.Exchange(ref _relaunchedTicks, 0);\n",
      cases(RESTART), "the browser is gone"),
@@ -147,6 +195,10 @@ BROKEN = [
      cases("Restarted_browser_without_a_window_is_told_and_not_started_twice"), "a failed restart is reported as done"),
     # Settings
     ("setting-automatic-on-by-default", TRAY, "        autoRestart = $false\n", "        autoRestart = $true\n", PREFS, "new users get automatic restarts without asking"),
+    ("setting-browser-starts-by-default", TRAY, "        autoStartAside = $false\n", "        autoStartAside = $true\n",
+     SETTINGS + documents("settings_and_their_defaults"), "the browser opens although nobody asked for it"),
+    ("setting-korean-by-default", TRAY, "        language = 'auto'\n", "        language = 'ko'\n",
+     SETTINGS + documents("settings_and_their_defaults"), "an English Windows gets a Korean menu"),
     ("setting-saved-off-ignored", TRAY, "    $settings.AutoRestart = $Prefs.autoRestart\n", "    $settings.AutoRestart = $true\n", SETTINGS,
      "restarts although it was turned off"),
     ("setting-off-ignored-inside", TRAY, "            _autoRestart = settings.AutoRestart;\n", "            _autoRestart = true;\n",
@@ -157,6 +209,14 @@ BROKEN = [
     ("setting-save-failure-not-told", TRAY, "                if (tell) ShowBalloon(BALLOON_SAVE_FAILED);\n", "",
      cases("Setting_that_cannot_be_saved_is_told"), "a choice is lost without a word"),
     ("option-misspelled-is-ignored", TRAY, "[CmdletBinding(PositionalBinding = $false)]\n", "", OPTIONS, "-Quit starts a helper instead of ending one"),
+    ("option-mode-not-kept", TRAY, "if ($Mode) { $prefs.mode = $Mode; $changed = $true }", "if ($Mode) { $prefs.mode = $Mode }", KEPT,
+     "the choice is gone after the next start"),
+    ("option-no-close-not-kept", TRAY, "if ($NoCloseToTray) { $prefs.closeToTray = $false; $changed = $true }",
+     "if ($NoCloseToTray) { $prefs.closeToTray = $false }", KEPT, "the X hides again after the next start"),
+    ("option-close-not-kept", TRAY, "if ($CloseToTray) { $prefs.closeToTray = $true; $changed = $true }",
+     "if ($CloseToTray) { $prefs.closeToTray = $true }", KEPT, "the X closes the browser again after the next start"),
+    ("option-language-not-kept", TRAY, "if ($Language) { $prefs.language = $Language; $changed = $true }",
+     "if ($Language) { $prefs.language = $Language }", KEPT, "the menu is in the other language after the next start"),
     # Installer and uninstaller
     ("install-overwrites-edited-file", INSTALL, "            if ($before -notin $known) {\n", "            if ($false) {\n",
      install("edited_app_file_blocks_the_entire_upgrade", "foreign_skill_in_an_explicit_directory_blocks_before_anything_is_changed"),
@@ -183,6 +243,20 @@ BROKEN = [
     ("uninstall-stops-at-a-folder-in-use", UNINSTALL,
      '                Write-Host "Left an empty folder that another program is using. Delete it later: $Dir"\n', '                throw "in use: $Dir"\n',
      install("uninstall_goes_on_when_a_program_works_in_the_folder"), "the settings stay and the uninstaller says that it failed"),
+    ("uninstall-deletes-settings-to-keep", UNINSTALL, "        if (-not $KeepPrefs.IsPresent -and (Test-Path", "        if ((Test-Path",
+     install("uninstall_keeps_the_settings_when_asked"), "-KeepPrefs has no effect"),
+    ("uninstall-leaves-the-shortcut", UNINSTALL, "        Invoke-FileOperation 'remove' $shortcut { Remove-Item -LiteralPath $shortcut -Force }\n", "",
+     install("uninstall_self_deletes_preserves_user_files_and_guards_edits"), "Windows reports a missing file at every sign-in"),
+    ("uninstall-takes-a-foreign-shortcut", UNINSTALL, "            (Test-BundleFile $Matches[1] $launcher)) {\n", "            $true) {\n",
+     install("custom_uninstaller_remembers_skills_and_preserves_other_install"), "another installation no longer starts at sign-in"),
+    ("uninstall-gives-up-early", UNINSTALL, "[int] $TimeoutSeconds = 190)", "[int] $TimeoutSeconds = 5)",
+     documents("numbers_in_the_behaviour_documents"), "an update fails while the browser restarts"),
+    ("install-starts-the-wrong-file", INSTALL, "        $vbs = Join-Path $app 'close-to-tray-launch.vbs'\n", "        $vbs = Join-Path $app 'close-to-tray.vbs'\n",
+     install("restart_replaces_a_running_helper", "restart_starts_a_helper_when_none_runs"), "no helper runs after an update with -Restart"),
+    ("release-with-a-stray-file", RELEASE, '    "SECURITY.md",\n', '    "SECURITY.md",\n    "tests/broken_copies.py",\n',
+     release("deterministic_slim_release_zip_and_sha256sums"), "a file that nobody meant to publish is in the ZIP"),
+    ("release-of-uncommitted-files", RELEASE, "    if changed:\n", "    if False:\n", release("build_for_a_tag_takes_committed_files_only"),
+     "the ZIP holds something else than its tag"),
     # Runner of the skill
     ("runner-starts-a-planted-program", RUNNER, "        if not absolute:\n            continue\n", "",
      runner("current_folder_and_relative_path_entries_are_not_searched"), "starts an aside.cmd that lies in a downloaded folder"),
@@ -192,6 +266,8 @@ BROKEN = [
      runner("quotation_marks_count_twice_for_the_limit"), "a long script fails with an error of Windows"),
     ("runner-overwrites-an-earlier-result", RUNNER, '        out = stdout.open("xb")\n', '        out = stdout.open("wb")\n',
      runner("out_never_overwrites_results_of_a_second_call"), "two calls with the same folder mix their results"),
+    ("runner-waits-for-hours", RUNNER, "DEFAULT_TIMEOUT_SECONDS = 120", "DEFAULT_TIMEOUT_SECONDS = 12000",
+     documents("defaults_that_the_text_repeats"), "an agent waits for hours for a script that hangs"),
     ("runner-timeout-looks-fine", RUNNER, "            timed_out = True\n            exit_code = 124\n", "            timed_out = True\n            exit_code = 0\n",
      runner("timeout_enforced_with_exit_124"), "a call that ran out of time is reported as done"),
     ("runner-does-not-wait-for-the-output", RUNNER, "                wait_for_tree(deadline)\n", "",
@@ -214,7 +290,7 @@ def run(entry: tuple) -> tuple[str, bool, str, float]:
     started = time.monotonic()
     with separate_desktop.scratch_folder() as folder:
         copy = folder / "copy"
-        shutil.copytree(REPO, copy, ignore=shutil.ignore_patterns(".git", "docs", "dist", "__pycache__"))
+        shutil.copytree(REPO, copy, ignore=shutil.ignore_patterns(".git", "dist", "__pycache__"))
         path = copy / file
         raw = path.read_bytes()
         crlf = b"\r\n" in raw

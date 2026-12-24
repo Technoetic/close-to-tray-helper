@@ -11,6 +11,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace CloseToTrayHelper.Tests
 {
@@ -27,6 +28,14 @@ namespace CloseToTrayHelper.Tests
         public static extern bool ShowWindow(IntPtr hwnd, int cmd);
         [DllImport("user32.dll")]
         public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindowLongPtrW(IntPtr hwnd, int index);
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetWindowLongPtrW(IntPtr hwnd, int index, IntPtr value);
+        [DllImport("winmm.dll")]
+        public static extern uint waveOutGetNumDevs();
+        [DllImport("winmm.dll", EntryPoint = "PlaySoundW")]
+        public static extern bool PlaySound(IntPtr sound, IntPtr module, uint flags);
         [DllImport("user32.dll")]
         public static extern IntPtr GetThreadDesktop(uint thread);
         [DllImport("kernel32.dll")]
@@ -111,6 +120,7 @@ namespace CloseToTrayHelper.Tests
         // Call with Gate held while the process starts, so the helper never sees it unclassified.
         public static void AddBrowser(int pid) { lock (Gate) s_browsers.Add(pid); }
         public static void AddTool(int pid) { lock (Gate) s_tools.Add(pid); }
+        public static void RemoveTool(int pid) { lock (Gate) s_tools.Remove(pid); }
 
         public static bool ButtonGone(IntPtr hwnd)
         {
@@ -325,11 +335,12 @@ namespace CloseToTrayHelper.Tests
                 try
                 {
                     Marshal.StructureToPtr(info, memory, false);
-                    var callback = typeof(CloseButtonInterceptor).GetMethod("MouseHookCallback", Private);
                     var watch = Stopwatch.StartNew();
-                    down = (IntPtr)callback.Invoke(Hook, new object[] { 0, new IntPtr(NativeMethods.WM_LBUTTONDOWN), memory }) == new IntPtr(1);
+                    down = HookTakes(NativeMethods.WM_LBUTTONDOWN, memory);
                     long ms = watch.ElapsedMilliseconds;
-                    up = (IntPtr)callback.Invoke(Hook, new object[] { 0, new IntPtr(NativeMethods.WM_LBUTTONUP), memory }) == new IntPtr(1);
+                    up = HookTakes(NativeMethods.WM_LBUTTONUP, memory);
+                    // A release that belongs to somebody else, for example to a drag that began long before.
+                    if (HookTakes(NativeMethods.WM_LBUTTONUP, memory)) throw new Failed("the hook took a second release of the button");
                     return ms;
                 }
                 finally { Marshal.FreeHGlobal(memory); }
@@ -339,15 +350,25 @@ namespace CloseToTrayHelper.Tests
             return down;
         }
 
+        private bool HookTakes(int message, IntPtr info)
+        {
+            var callback = typeof(CloseButtonInterceptor).GetMethod("MouseHookCallback", Private);
+            return (IntPtr)callback.Invoke(Hook, new object[] { 0, new IntPtr(message), info }) == new IntPtr(1);
+        }
+
         public bool ClickX(Target target) { return Click(target, target.X()); }
 
-        // What Explorer sends to the owner of a tray icon for a left click.
-        public void ClickIcon()
+        // What Explorer sends to the owner of a tray icon.
+        private void SendToIcon(params int[] messages)
         {
             IntPtr owner = On(() => ((NativeWindow)typeof(NotifyIcon).GetField("window", Private).GetValue(Get("_tray"))).Handle);
-            NativeMethods.PostMessage(owner, 0x0800, IntPtr.Zero, new IntPtr(NativeMethods.WM_LBUTTONDOWN));
-            NativeMethods.PostMessage(owner, 0x0800, IntPtr.Zero, new IntPtr(NativeMethods.WM_LBUTTONUP));
+            foreach (int message in messages) NativeMethods.PostMessage(owner, 0x0800, IntPtr.Zero, new IntPtr(message));
         }
+
+        public void ClickIcon() { SendToIcon(NativeMethods.WM_LBUTTONDOWN, NativeMethods.WM_LBUTTONUP); }
+        public void RightClickIcon() { SendToIcon(0x0204, 0x0205); }   // WM_RBUTTONDOWN, WM_RBUTTONUP
+        public bool MenuIsOpen { get { return On(() => ((ContextMenuStrip)Get("_menu")).Visible); } }
+        public void CloseMenu() { On(() => { ((ContextMenuStrip)Get("_menu")).Close(); return 0; }); }
 
         // Opens the menu, clicks one item and closes it.
         public void Menu(string item)
@@ -407,16 +428,18 @@ namespace CloseToTrayHelper.Tests
             NativeMethods.PostMessage(Listener, NativeMethods.RegisterWindowMessage("TaskbarCreated"), IntPtr.Zero, IntPtr.Zero);
         }
 
-        // Windows first asks whether the session may end (another program can still say no) and then ends it.
-        public void SessionMayEnd()
+        // Tells everyone who subscribed to an event of SystemEvents, as .NET does when Windows sends its message.
+        private static void Tell(string name, EventArgs args)
         {
-            On(() => { typeof(AsideTrayContext).GetMethod("OnSessionEnding", Private).Invoke(_context, new object[] { null, null }); return 0; });
+            const BindingFlags inside = BindingFlags.NonPublic | BindingFlags.Static;
+            object key = typeof(SystemEvents).GetField("On" + name + "Event", inside).GetValue(null);
+            typeof(SystemEvents).GetMethod("RaiseEvent", inside, null, new[] { typeof(object), typeof(object[]) }, null)
+                .Invoke(null, new[] { key, new object[] { null, args } });
         }
 
-        public void SessionEnds()
-        {
-            On(() => { typeof(AsideTrayContext).GetMethod("OnSessionEnded", Private).Invoke(_context, new object[] { null, null }); return 0; });
-        }
+        // Windows first asks whether the session may end (another program can still say no) and then ends it.
+        public void SessionMayEnd() { Tell("SessionEnding", new SessionEndingEventArgs(SessionEndReasons.Logoff)); }
+        public void SessionEnds() { Tell("SessionEnded", new SessionEndedEventArgs(SessionEndReasons.Logoff)); }
 
         // Lets the once-a-minute check run in the next pass, with the command line tool quiet for long enough.
         public string Decide()
@@ -538,12 +561,15 @@ namespace CloseToTrayHelper.Tests
         }
 
         // A window of a browser that runs in this process.
-        public Target Open()
+        public Target Open() { return Open("Chrome_WidgetWin_1"); }
+
+        public Target Open(string className)
         {
             using (var self = Process.GetCurrentProcess()) World.AddBrowser(self.Id);
             Thread unused;
             int at = 40 + 330 * _windows.Count;
-            var window = new Target(BrowserWindow.Open("Page " + (_windows.Count + 1) + " - Test browser", at, 60 + at / 4, 320, 240, false, false, out unused));
+            var window = new Target(BrowserWindow.Open("Page " + (_windows.Count + 1) + " - Test browser", at, 60 + at / 4, 320, 240, false, false,
+                out unused, className));
             _windows.Add(window);
             return window;
         }
@@ -662,6 +688,56 @@ namespace CloseToTrayHelper.Tests
                 var w = s.OpenAndStart();
                 s.Helper.ClickIcon();
                 Check.Until(() => w.ButtonHidden, "hidden by a click on the icon");
+            }
+        }
+
+        public static void Second_click_right_after_the_first_does_not_undo_it()
+        {
+            using (var s = new Scene())
+            {
+                var w = s.OpenAndStart();
+                s.Helper.ClickIcon();
+                s.Helper.ClickIcon();
+                Check.Until(() => w.ButtonHidden, "hidden by the first click");
+                Check.Stays(() => w.ButtonHidden, "hidden after the second click", 700);
+                s.Helper.ClickIcon();
+                Check.Until(() => w.Open, "a click after that opens it");
+            }
+        }
+
+        public static void Right_click_on_the_icon_only_opens_the_menu()
+        {
+            using (var s = new Scene())
+            {
+                var w = s.OpenAndStart();
+                s.Helper.RightClickIcon();
+                Check.Until(() => s.Helper.MenuIsOpen, "the menu is open");
+                Check.Stays(() => w.Open, "the browser window is open", 700);
+                s.Helper.CloseMenu();
+            }
+        }
+
+        public static void Two_windows_are_hidden_opened_and_given_back_together()
+        {
+            foreach (HideMode mode in new[] { HideMode.DeleteTab, HideMode.HideWindow })
+            using (var s = new Scene())
+            {
+                s.Settings.Mode = mode;
+                Target one = s.Open(), two = s.Open();
+                s.Start();
+                Func<bool> hidden = () => mode == HideMode.HideWindow ? one.WindowHidden && two.WindowHidden : one.ButtonHidden && two.ButtonHidden;
+                s.Helper.Command(TrayIpcCommand.Hide);
+                Check.Until(hidden, "-Hide hides both in mode " + mode);
+                s.Helper.ClickIcon();
+                Check.Until(() => one.Open && two.Open, "the icon opens both");
+                Check.Stays(() => one.Open && two.Open, "both are open", 700);
+                s.Helper.Menu("_miHide");
+                Check.Until(hidden, "the menu hides both");
+                s.Helper.Command(TrayIpcCommand.Stop);
+                Check.Until(() => s.Helper.Ended, "the helper ends");
+                Check.Until(() => one.Visible && two.Visible, "both windows can be reached again");
+                if (mode == HideMode.DeleteTab)
+                    Check.That(World.ButtonPutBack(one.Handle) && World.ButtonPutBack(two.Handle), "both taskbar buttons return");
             }
         }
 
@@ -937,6 +1013,24 @@ namespace CloseToTrayHelper.Tests
                 var second = s.Open();
                 Check.Until(() => s.Helper.Watches(second), "the new window is seen");
                 Check.That(!s.Helper.ClickX(second), "the other window is still open, so this one closes");
+            }
+        }
+
+        // The browser has more windows than its pages. While one is open, the X of the only page still has to hide it.
+        public static void Menus_dialogs_and_other_windows_do_not_count()
+        {
+            foreach (string kind in new[] { "menu", "dialog", "window of another class" })
+            using (var s = new Scene())
+            {
+                var page = s.Open();
+                var other = s.Open(kind == "window of another class" ? "Another_class" : "Chrome_WidgetWin_1");
+                if (kind == "menu")   // no minimize button
+                    Native.SetWindowLongPtrW(other.Handle, -16, new IntPtr(Native.GetWindowLongPtrW(other.Handle, -16).ToInt64() & ~0x20000L));
+                if (kind == "dialog") Native.SetWindowLongPtrW(other.Handle, -8, page.Handle);   // belongs to the page
+                s.Start();
+                Check.That(s.Helper.ClickX(page), HIDES_ON_X + " although a " + kind + " is open");
+                Check.Until(() => page.ButtonHidden, "hidden");
+                Check.That(page.CloseRequests == 0 && !World.ButtonGone(other.Handle), "the " + kind + " is left alone");
             }
         }
 
@@ -1261,6 +1355,25 @@ namespace CloseToTrayHelper.Tests
             }
         }
 
+        public static void Browser_that_did_not_end_is_not_restarted_automatically_again()
+        {
+            using (var s = new Scene())
+            {
+                Outside.CloseWaitMs = 400;
+                Outside.SlowExitWaitMs = 400;
+                s.Settings.AutoRestart = true;
+                s.Settings.RestartAfterHours = 0.0001;
+                var w = s.OpenAndStart();   // a window of this process, which goes on without it
+                World.OnStart = info => s.Open();
+                s.Helper.Command(TrayIpcCommand.RestartBrowser);
+                Check.Until(() => World.Told("did not end after its window closed"), "the user is told");
+                Check.That(!w.Exists && World.StartCount == 1, "the window was closed and opened again");
+                Check.Same("backoff", Later(s), "right after a restart that did not work");
+                s.Helper.Set("_backoffUntilTicks", 0L);
+                Check.Same("no-exit-earlier", s.Helper.Decide(), "when that pause is over");
+            }
+        }
+
         public static void Browser_that_ends_slowly_is_started_again()
         {
             using (var s = new Scene())
@@ -1308,6 +1421,7 @@ namespace CloseToTrayHelper.Tests
         {
             using (var s = new Scene())
             {
+                s.Settings.AutoRestart = true;
                 var browser = s.StartBrowser("", "");
                 s.WindowOf(browser);
                 s.Start();
@@ -1316,6 +1430,8 @@ namespace CloseToTrayHelper.Tests
                 Check.Until(() => World.Told("could not be opened again"), "the user is told", 15000);
                 Check.That(World.StartCount == 2, "tried twice");
                 Check.That(s.Helper.Item("_miLastRestart", i => i.Text).Contains("could not open it again"), "the menu says so");
+                s.WindowOf(s.StartBrowser("", ""));   // the user opens it
+                Check.Same("backoff", Later(s), "right after a restart that did not work");
             }
         }
 
@@ -1500,7 +1616,79 @@ namespace CloseToTrayHelper.Tests
                 Check.Until(() => w.ButtonHidden, "hidden");
                 Check.Same("cli-recent", s.Helper.DecideNow(), "right after the helper started: it cannot know what ran before");
                 Check.Same("cli-recent", s.Helper.Decide(), "60 of 90 quiet minutes");
+                int tool = ToolPid();
+                World.AddTool(tool);
+                s.Helper.Set("_recheckProcessesAt", 0L);
+                Check.Same("cli-running", s.Helper.DecideNow(), "while the tool runs");
+                World.RemoveTool(tool);
+                s.Helper.Set("_cliQuietMinutes", 30);
+                s.Helper.Set("_recheckProcessesAt", 0L);
+                Check.Until(() => !(bool)s.Helper.Get("_cliAlive"), "the tool has ended");
+                Check.Same("cli-recent", s.Helper.DecideNow(), "a moment after the tool ended");
             }
+        }
+
+        // The cases above say how long the user has been away and whether sound is playing. These two ask Windows.
+        public static void Time_since_the_last_input_comes_from_Windows()
+        {
+            Func<uint> lastInput = () =>
+            {
+                var last = new LASTINPUTINFO();
+                last.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+                if (!NativeMethods.GetLastInputInfo(ref last)) throw new Failed("Windows does not say when the last input was");
+                return last.dwTime;
+            };
+            Check.Until(() =>
+            {
+                uint before = lastInput();
+                int got = NativeMethods.IdleSeconds();
+                uint passed = unchecked((uint)Environment.TickCount - before);
+                if (passed < 100 || lastInput() != before) return false;   // somebody uses this PC: right at an input every answer is 0
+                Check.That(Math.Abs(got - (long)(passed / 1000)) <= 1, (passed / 1000) + " seconds since the last input, not " + got);
+                return true;
+            }, "a moment without mouse and keyboard");
+        }
+
+        public static void Sound_of_a_program_is_noticed()
+        {
+            HashSet<int> me = new HashSet<int>(), others = new HashSet<int>();
+            using (var self = Process.GetCurrentProcess()) me.Add(self.Id);
+            others.Add(ToolPid());
+            if (Native.waveOutGetNumDevs() == 0)   // for example on GitHub's servers
+            {
+                Check.That(AudioActivity.Probe(me) != AudioState.Playing, "no sound without a sound device");
+                return;
+            }
+            byte[] silence = SilentWave(2);   // an open stream counts as sound, so nothing has to be heard
+            IntPtr memory = Marshal.AllocHGlobal(silence.Length);
+            Marshal.Copy(silence, 0, memory, silence.Length);
+            try
+            {
+                Check.That(AudioActivity.Probe(me) == AudioState.Silent, "silent at first");
+                Check.That(Native.PlaySound(memory, IntPtr.Zero, 0x000D), "the stream opens");   // from memory, looped, in the background
+                Check.Until(() => AudioActivity.Probe(me) == AudioState.Playing, "the sound of this process is noticed");
+                Check.That(AudioActivity.Probe(others) == AudioState.Silent, "it belongs to this process only");
+                Native.PlaySound(IntPtr.Zero, IntPtr.Zero, 0);
+                Check.Until(() => AudioActivity.Probe(me) == AudioState.Silent, "silent again");
+            }
+            finally
+            {
+                Native.PlaySound(IntPtr.Zero, IntPtr.Zero, 0);
+                Marshal.FreeHGlobal(memory);
+            }
+        }
+
+        private static byte[] SilentWave(int seconds)
+        {
+            const int rate = 8000;
+            var wave = new MemoryStream();
+            var w = new BinaryWriter(wave);
+            w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + rate * seconds * 2);
+            w.Write(Encoding.ASCII.GetBytes("WAVEfmt ")); w.Write(16);
+            w.Write((short)1); w.Write((short)1); w.Write(rate); w.Write(rate * 2); w.Write((short)2); w.Write((short)16);
+            w.Write(Encoding.ASCII.GetBytes("data")); w.Write(rate * seconds * 2);
+            w.Write(new byte[rate * seconds * 2]);
+            return wave.ToArray();
         }
 
         // ---- settings and texts ----

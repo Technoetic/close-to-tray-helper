@@ -38,8 +38,6 @@ jobs:
         shell: powershell
         run: ./tests/desktop/end-first-run.ps1
       - name: Controller, settings, installer, uninstaller, REPL runner, documents and release bundle
-        env:
-          CLOSE_TO_TRAY_SELFTEST: '1'
         run: python -m unittest discover -s tests -v
 
   desktop:

@@ -236,7 +236,7 @@ python -m unittest discover -s tests -v
 python tests/broken_copies.py
 ```
 
-The first line runs the real controller against real windows on a separate, invisible desktop, so it does not disturb a helper or browser you are using. The second breaks a copy of the helper, its installer and the skill's runner in more than 60 ways and checks that the tests notice each one. GitHub Actions runs the first on Windows Server 2022, Windows Server 2025 and Windows 11, and the second on Windows Server 2025. It also drives the helper with real mouse clicks on a real desktop, with a stand-in for the browser.
+The first line runs the real controller against real windows on a separate, invisible desktop, so it does not disturb a helper or browser you are using. The second breaks a copy of the helper, its installer and the skill's runner in more than 90 ways and checks that the tests notice each one. GitHub Actions runs the first on Windows Server 2022, Windows Server 2025 and Windows 11, and the second on Windows Server 2025. It also drives the helper with real mouse clicks on a real desktop, with a stand-in for the browser.
 
 Aside itself was tried on Windows 11 only. Nobody has reported a test on a Windows 10 PC yet; Windows Server 2022, which has the same taskbar, passes. [What was tested and how](docs/HOW-IT-WORKS.md#what-was-tested)
 

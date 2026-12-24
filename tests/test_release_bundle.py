@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,9 +16,15 @@ import zipfile
 REPO = Path(__file__).resolve().parents[1]
 BUILD_SCRIPT = REPO / "tools/build_release_zip.py"
 sys.path.insert(0, str(REPO / "tools"))
-from build_release_zip import RELEASE_FILES, helper_version  # noqa: E402
+from build_release_zip import helper_version  # noqa: E402
 
 VERSION = helper_version()
+CONTENT = """
+    install.cmd install.ps1 uninstall.cmd uninstall.ps1 close-to-tray.ps1 close-to-tray-launch.vbs
+    LICENSE README.md README.ko.md SECURITY.md
+    .agents/skills/aside-repl/SKILL.md .agents/skills/aside-repl/scripts/run_repl.py
+    .agents/skills/aside-repl/examples/readme-title.js
+""".split()
 INVISIBLE_RE = re.compile(r"[\u00ad\u034f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u3164\uffa0]")
 TEXT_SUFFIXES = {".ps1", ".vbs", ".cmd", ".py", ".js", ".md", ".yml", ".yaml", ".txt", ".json"}
 
@@ -58,6 +65,29 @@ class TestReleaseBundle(unittest.TestCase):
             self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
             self.assertEqual(os.listdir(td), [])
 
+    def test_build_for_a_tag_takes_committed_files_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            for name in (*CONTENT, "tools/build_release_zip.py"):
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO / name, repo / name)
+            for command in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "t"]):
+                subprocess.run(["git", "-C", str(repo), *command], check=True, capture_output=True)
+
+            def build(out: str, *options: str):
+                return subprocess.run([sys.executable, str(repo / "tools/build_release_zip.py"), "--out", str(Path(td) / out), *options],
+                                      capture_output=True, text=True, timeout=30)
+
+            done = build("clean", "--tag", f"v{VERSION}")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            with (repo / "SECURITY.md").open("ab") as file:
+                file.write(b"\r\nnot committed\r\n")
+            done = build("edited", "--tag", f"v{VERSION}")
+            self.assertEqual(done.returncode, 2, done.stdout)
+            self.assertIn("commit these files first: SECURITY.md", done.stderr)
+            self.assertFalse((Path(td) / "edited").exists())
+            self.assertEqual(build("trial").returncode, 0)
+
     def assert_links_lead_somewhere(self, folder: Path) -> None:
         """Every relative link of a document leads to a file, and every link to a heading of a document to that heading."""
         for document in sorted(folder.rglob("*.md")):
@@ -97,7 +127,7 @@ class TestReleaseBundle(unittest.TestCase):
             env["SOURCE_DATE_EPOCH"] = "1763732889"
             for out_dir in (out1, out2):
                 proc = subprocess.run(
-                    [sys.executable, str(BUILD_SCRIPT), "--tag", f"v{VERSION}", "--out", str(out_dir)],
+                    [sys.executable, str(BUILD_SCRIPT), "--out", str(out_dir)],
                     capture_output=True, text=True, env=env, timeout=30,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
@@ -112,13 +142,14 @@ class TestReleaseBundle(unittest.TestCase):
             self.assertEqual(sums, f"{digest}  {z1.name}")
 
             with zipfile.ZipFile(z1, "r") as zf:
-                self.assertEqual(sorted(zf.namelist()), sorted(f"close-to-tray-helper-{VERSION}/{name}" for name in RELEASE_FILES))
+                self.assertEqual(sorted(zf.namelist()), sorted(f"close-to-tray-helper-{VERSION}/{name}" for name in CONTENT))
                 unpacked = Path(td) / "links"
                 zf.extractall(unpacked)
                 self.assert_links_lead_somewhere(unpacked)
 
             if sys.platform == "win32":
                 if LIVE_HELPER:
+                    self.assertNotIn("GITHUB_ACTIONS", os.environ, "a helper is still running, so this part would be skipped")
                     self.skipTest("ZIP checks passed; the install round trip is skipped because a live Close to Tray "
                                   "Helper runs here and the uninstaller would stop it")
                 extract_dir = Path(td) / "extracted"

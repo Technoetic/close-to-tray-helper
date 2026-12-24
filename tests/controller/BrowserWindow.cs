@@ -79,10 +79,11 @@ namespace CloseToTrayHelper.Tests
         private static readonly WndProc s_proc = Proc;
         private static readonly object s_gate = new object();
         private static readonly Dictionary<IntPtr, State> s_states = new Dictionary<IntPtr, State>();
-        private static bool s_registered;
+        private static readonly HashSet<string> s_registered = new HashSet<string>();
 
         // Opens a window on a new thread and returns its handle. The thread ends when the window is destroyed.
-        public static IntPtr Open(string title, int x, int y, int width, int height, bool asks, bool minimized, out Thread thread)
+        public static IntPtr Open(string title, int x, int y, int width, int height, bool asks, bool minimized, out Thread thread,
+            string className = CLASS_NAME)
         {
             IntPtr handle = IntPtr.Zero;
             int error = 0;
@@ -91,19 +92,19 @@ namespace CloseToTrayHelper.Tests
             {
                 lock (s_gate)
                 {
-                    if (!s_registered)
+                    if (!s_registered.Contains(className))
                     {
                         var wc = new WNDCLASS();
                         wc.proc = s_proc;
                         wc.instance = GetModuleHandleW(null);
                         wc.background = new IntPtr(6);
-                        wc.className = CLASS_NAME;
-                        s_registered = RegisterClassW(ref wc) != 0;
+                        wc.className = className;
+                        if (RegisterClassW(ref wc) != 0) s_registered.Add(className);
                         error = Marshal.GetLastWin32Error();
                     }
                 }
                 const int WS_OVERLAPPEDWINDOW = 0x00CF0000;
-                handle = CreateWindowExW(0, CLASS_NAME, title, WS_OVERLAPPEDWINDOW, x, y, width, height,
+                handle = CreateWindowExW(0, className, title, WS_OVERLAPPEDWINDOW, x, y, width, height,
                     IntPtr.Zero, IntPtr.Zero, GetModuleHandleW(null), IntPtr.Zero);
                 if (handle == IntPtr.Zero)
                 {

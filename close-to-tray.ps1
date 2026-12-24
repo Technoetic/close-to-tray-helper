@@ -784,13 +784,17 @@ namespace CloseToTrayHelper
             try
             {
                 int state;
-                if (SHQueryUserNotificationState(out state) != 0) return false;
-                return state == 2 || state == 3 || state == 4 || state == 7;
+                return SHQueryUserNotificationState(out state) == 0 && IsFullScreenState(state);
             }
             catch
             {
                 return false;
             }
+        }
+
+        internal static bool IsFullScreenState(int state)
+        {
+            return state == 2 || state == 3 || state == 4 || state == 7;
         }
 
         // Seconds since the last keyboard or mouse input in this session; 0 when Windows cannot say.
@@ -1875,6 +1879,10 @@ namespace CloseToTrayHelper
 
             verify("idle-seconds", NativeMethods.IdleSecondsBetween(15999, 5000) == 10);
             verify("idle-seconds-after-wrap", NativeMethods.IdleSecondsBetween(5000, unchecked((uint)-5000)) == 10);
+            string fullScreen = "";
+            for (int state = 0; state < 9; state++) if (NativeMethods.IsFullScreenState(state)) fullScreen += state;
+            verify("full-screen-states", fullScreen == "2347");
+            verify("sound-states", !AudioActivity.IsActive(0) && AudioActivity.IsActive(1) && !AudioActivity.IsActive(2));
             verify("bytes-to-gb", MemoryProbe.ToGB(5368709120) == 5 && MemoryProbe.ToGB(-1) == -1);
 
             Action<string, string[], string> options = (name, given, expected) =>
@@ -1978,7 +1986,12 @@ namespace CloseToTrayHelper
         private const int EDataFlowAll = 2;            // render and capture endpoints
         private const int DeviceStateActive = 1;
         private const int ClsctxAll = 23;
-        private const int AudioSessionStateActive = 1;
+
+        // Core Audio knows 0 (inactive), 1 (active) and 2 (expired).
+        internal static bool IsActive(int sessionState)
+        {
+            return sessionState == 1;
+        }
 
         public static AudioState Probe(HashSet<int> pids)
         {
@@ -2018,7 +2031,7 @@ namespace CloseToTrayHelper
                         int state;
                         uint pid;
                         if (session.GetState(out state) != 0 || state < 0 || state > 2) return AudioState.Unknown;
-                        if (state != AudioSessionStateActive) continue;
+                        if (!IsActive(state)) continue;
                         if (session.GetProcessId(out pid) != 0) return AudioState.Unknown;
                         if (pids.Contains((int)pid)) return AudioState.Playing;
                     }
