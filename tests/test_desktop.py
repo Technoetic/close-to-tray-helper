@@ -74,8 +74,9 @@ def desktop_case(method):
     """Collects evidence when a case fails, and turns the known failures of CTT_EXPECT_FAIL around.
 
     unittest.expectedFailure is not used because it would also accept a test that could not create its situation.
-    A case that could not create its situation (another program was in the way) says nothing about the helper, so it
-    starts again, up to TRIES times. A case in which the helper did something wrong never gets a second try.
+    A case that could not create its situation (another program was in the way, or Windows lost a click) says nothing
+    about the helper, so it starts again, up to TRIES times. A case in which the helper did something wrong never gets a
+    second try.
     """
     number = case_number(method.__name__)
 
@@ -87,7 +88,7 @@ def desktop_case(method):
                 method(self)
                 break
             except Exception as error:
-                unclear = isinstance(error, Inconclusive)
+                unclear = isinstance(error, Inconclusive) or isinstance(error, AssertionError) and self.click_got_lost()
                 print(f"\nCASE {number} {'inconclusive' if unclear else 'failed'} after "
                       f"{time.monotonic() - started:.1f} s", flush=True)
                 traceback.print_exc(file=sys.stdout)
@@ -122,6 +123,7 @@ class DesktopCase(unittest.TestCase):
         cls.uia = desktop.UiAutomation()
         cls.addClassCleanup(cls.uia.close)
         cls.tray = desktop.TrayArea()
+        cls.passed = desktop.PassedClicks()  # before the first helper
         cls.artifacts = pathlib.Path(os.environ.get("CTT_ARTIFACTS") or tempfile.gettempdir()).resolve()
         cls.artifacts.mkdir(parents=True, exist_ok=True)
 
@@ -152,6 +154,19 @@ class DesktopCase(unittest.TestCase):
             print("screenshot:", shot, flush=True)
         except Exception as error:  # evidence must never hide the failure itself
             print("evidence is incomplete:", repr(error), flush=True)
+
+    def click_got_lost(self) -> bool:
+        """True if the helper let the last click through and it still never came to the browser.
+
+        Seen once in some hundred clicks on Windows 11. A click that the helper keeps is never taken for a lost one.
+        """
+        when, window = desktop.last_click
+        if self.browser is None or window in (None, self.tray.hwnd) or self.passed.last < when:
+            return False
+        lost = not any(ms > when * 1000 - 50 for ms, *_ in self.browser.events("press"))
+        if lost:
+            print("the helper let the click through, but the browser did not get it")
+        return lost
 
     # Actions
 
@@ -705,19 +720,21 @@ class DesktopTests(DesktopCase):
 
     @desktop_case
     def test_22_full_screen_program_is_recognized(self):
-        program = subprocess.Popen(
-            [desktop.POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-File", str(HERE / "desktop" / "full-screen.ps1"),
-             "-Script", str(REPO / "close-to-tray.ps1"), "-PrefsPath", str(self.work / "prefs.json")],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        self.addCleanup(program.wait)
-        self.addCleanup(program.kill)
         answers = {}
-        for line in program.stdout:
-            print("full-screen.ps1:", line.rstrip())
-            name, _, value = line.strip().partition(" ")
-            answers[name] = value
-            if name == "window":
-                desktop.click(600, 400, on=int(value))
+        # In the first hour of a new account Windows answers "quiet time", whatever is on the screen.
+        with desktop.ClockMoved(hours=2):
+            program = subprocess.Popen(
+                [desktop.POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-File", str(HERE / "desktop" / "full-screen.ps1"),
+                 "-Script", str(REPO / "close-to-tray.ps1"), "-PrefsPath", str(self.work / "prefs.json")],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.addCleanup(program.wait)
+            self.addCleanup(program.kill)
+            for line in program.stdout:
+                print("full-screen.ps1:", line.rstrip())
+                name, _, value = line.strip().partition(" ")
+                answers[name] = value
+                if name == "window":
+                    desktop.click(600, 400, on=int(value))
         answers.pop("window", None)
         self.assertEqual(answers, {"before": "False", "during": "True", "after": "False"})
 
@@ -751,15 +768,17 @@ class RepeatedClicks(DesktopCase):
                 once(*state)
                 rounds += 1
                 continue
-            except Inconclusive as error:  # another program was in the way: does not count, but must stay rare
-                inconclusive += 1
-                print(f"{name} {number}: inconclusive: {error}")
-                self.assertLessEqual(inconclusive, REPEAT // 2, "too many rounds without a result")
-            except AssertionError as error:
-                rounds += 1
-                failures.append(number)
-                print(f"{name} {number}: {error}")
-                self.print_evidence(f"{name}-{number}")
+            except (AssertionError, Inconclusive) as error:
+                # Another program was in the way, or Windows lost the click: does not count, but must stay rare.
+                unclear = isinstance(error, Inconclusive) or self.click_got_lost()
+                print(f"{name} {number}: {'inconclusive: ' if unclear else ''}{error}")
+                if unclear:
+                    inconclusive += 1
+                    self.assertLessEqual(inconclusive, REPEAT // 2, "too many rounds without a result")
+                else:
+                    rounds += 1
+                    failures.append(number)
+                    self.print_evidence(f"{name}-{number}")
             self.doCleanups()  # start again with a new browser and a new helper
             self.setUp()
             state = prepare()

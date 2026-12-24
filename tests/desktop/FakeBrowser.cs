@@ -108,6 +108,7 @@ internal static class FakeBrowser
     private static extern IntPtr MapViewOfFile(IntPtr mapping, uint access, uint high, uint low, UIntPtr bytes);
 
     private const uint WM_DESTROY = 0x0002, WM_CLOSE = 0x0010, WM_NCHITTEST = 0x0084, WM_SYSCOMMAND = 0x0112, WM_TIMER = 0x0113;
+    private const uint WM_NCLBUTTONDOWN = 0x00A1, WM_LBUTTONDOWN = 0x0201;
     private const uint WM_BLOCK = 0x8001, WM_NEWWINDOW = 0x8002, WM_LEAVE = 0x8003;
     private const uint WS_OVERLAPPEDWINDOW = 0x00CF0000;
 
@@ -244,6 +245,10 @@ internal static class FakeBrowser
         {
             case WM_NCHITTEST:
                 if (_hitTestDelay > 0) Thread.Sleep(_hitTestDelay);
+                break;
+            case WM_NCLBUTTONDOWN:
+            case WM_LBUTTONDOWN:
+                Log("press", hwnd.ToInt64().ToString());
                 break;
             case WM_SYSCOMMAND:
                 Log("syscommand", hwnd.ToInt64() + " " + (wParam.ToInt64() & 0xFFF0).ToString("x"));

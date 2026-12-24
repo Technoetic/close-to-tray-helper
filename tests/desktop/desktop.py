@@ -37,6 +37,7 @@ dwmapi = ctypes.WinDLL("dwmapi")
 LRESULT = ctypes.c_ssize_t
 WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 ENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
 
 WM_NULL = 0x0000
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP = 0x0201, 0x0202, 0x0204, 0x0205
@@ -123,6 +124,8 @@ for _name, _res, *_args in (
     ("CreateWindowExW", _H, _D, _S, _S, _D, _I, _I, _I, _I, _H, wintypes.HMENU, wintypes.HINSTANCE, _P),
     ("DefWindowProcW", LRESULT, _H, _U, _W, _L), ("GetMessageW", _I, ctypes.POINTER(wintypes.MSG), _H, _U, _U),
     ("DispatchMessageW", LRESULT, ctypes.POINTER(wintypes.MSG)), ("UnhookWindowsHookEx", _B, wintypes.HHOOK),
+    ("SetWindowsHookExW", wintypes.HHOOK, _I, HOOKPROC, wintypes.HINSTANCE, _D),
+    ("CallNextHookEx", LRESULT, wintypes.HHOOK, _I, _W, _L),
 ):
     _declare(user32, _name, _res, *_args)
 for _name, _res, *_args in (
@@ -290,14 +293,20 @@ def mouse_move(x: int, y: int) -> None:
     _send(_mouse(0x0001 | 0x8000 | 0x4000, x, y))
 
 
+last_click: tuple[float, int | None] = (0.0, None)  # when the last left click was made, and on which window
+
+
 def click(x: int, y: int, on: int | None = None, right: bool = False, hold: float = 0.04) -> None:
     """A real click. With `on`, first makes sure that this top-level window is the one under the pointer."""
+    global last_click
     if on is not None and window_at(x, y) != on:
         prepare_desktop()  # the terminal of the hosted runner can come up at any time
         found = window_at(x, y)
         if found != on:
             raise Inconclusive(f"({x},{y}) belongs to {describe(found)}, not to {describe(on)}")
     down, up = (0x0008, 0x0010) if right else (0x0002, 0x0004)
+    if not right:
+        last_click = time.time(), on
     _send(_mouse(0x0001 | 0x8000 | 0x4000, x, y), _mouse(down))
     time.sleep(hold)
     _send(_mouse(up))
@@ -406,29 +415,45 @@ class Suspended:
 
 
 class ClockMoved:
-    """Sets the clock of Windows forward or back for the length of a with block."""
+    """Sets the clock of Windows forward or back for the length of a with block.
+
+    The services that would correct it within seconds stand still meanwhile.
+    """
 
     def __init__(self, hours: int):
         self._hours = hours
+        self._services: list[str] = []
 
-    def _shift(self) -> float:
-        return (time.time() - self._clock) - (time.monotonic() - self._passed)
+    @staticmethod
+    def _powershell(command: str) -> str:
+        return subprocess.run([POWERSHELL, "-NoProfile", "-Command", command], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, creationflags=subprocess.CREATE_NO_WINDOW).stdout
 
-    def _move(self, hours: int) -> None:
-        subprocess.run([POWERSHELL, "-NoProfile", "-Command", f"$null = Set-Date (Get-Date).AddHours({hours})"],
-                       capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    def _moved(self) -> bool:
+        shift = (time.time() - self._clock) - (time.monotonic() - self._passed)
+        return abs(shift - self._hours * 3600) < 60
 
     def __enter__(self):
+        self._services = self._powershell(
+            "Get-Service w32time, vmictimesync -ErrorAction SilentlyContinue | Where-Object Status -eq Running | "
+            "ForEach-Object { Stop-Service $_ -Force -WarningAction SilentlyContinue; $_.Name }").split()
         self._clock, self._passed = time.time(), time.monotonic()
-        self._move(self._hours)
-        if abs(self._shift() - self._hours * 3600) > 60:
+        self._powershell(f"$null = Set-Date (Get-Date).AddHours({self._hours})")
+        if not self._moved():
+            self._start_services()
             raise Inconclusive("the clock could not be set")
 
     def __exit__(self, kind, *_):
-        if abs(self._shift() - self._hours * 3600) < 60:
-            self._move(-self._hours)
-        elif kind is None:  # Windows got the right time from the network meanwhile
+        moved = self._moved()
+        if moved:
+            self._powershell(f"$null = Set-Date (Get-Date).AddHours({-self._hours})")
+        self._start_services()
+        if not moved and kind is None:
             raise Inconclusive("the clock did not stay where the test put it")
+
+    def _start_services(self) -> None:
+        for name in self._services:
+            self._powershell(f"Start-Service {name}")
 
 
 def remove_mouse_hooks(handles: int = 8192, uses: int = 1024) -> int:
@@ -545,6 +570,29 @@ class TrayArea:
         click(self.X + middle, self.Y + middle, on=self.hwnd, right=right)
         if not self._handled.wait(5):
             raise Inconclusive("the click on the stand-in for the tray icon did not arrive")
+
+
+class PassedClicks:
+    """Hears the left clicks that the helper lets through: Windows asks the newest mouse hook first, and this one is older."""
+
+    def __init__(self):
+        self.last = 0.0
+        ready = threading.Event()
+        threading.Thread(target=self._run, args=(ready,), daemon=True).start()
+        ready.wait(10)
+
+    def _run(self, ready):
+        self._proc = HOOKPROC(self._heard)
+        user32.SetWindowsHookExW(14, self._proc, kernel32.GetModuleHandleW(None), 0)
+        ready.set()
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.DispatchMessageW(ctypes.byref(msg))
+
+    def _heard(self, code, wparam, lparam):
+        if code >= 0 and wparam == WM_LBUTTONDOWN:
+            self.last = time.time()
+        return user32.CallNextHookEx(None, code, wparam, lparam)
 
 
 # Browser ------------------------------------------------------------------------------------------------------------

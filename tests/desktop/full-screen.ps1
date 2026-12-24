@@ -1,7 +1,6 @@
 # Opens a window over the whole screen and writes what the helper's own function says before, during and after it.
-# Used by test_desktop.py: it clicks the window, because Windows counts only a full-screen window that is in front.
-# In the first hour of a new account Windows answers "quiet time" (6), whatever is on the screen. GitHub's machines
-# always have a new account, so this script moves the clock two hours ahead, and back at the end.
+# Used by test_desktop.py: it moves the clock, and it clicks the window, because Windows counts only a full-screen window
+# that is in front.
 param(
     [Parameter(Mandatory = $true)][string]$Script,
     [Parameter(Mandatory = $true)][string]$PrefsPath
@@ -20,19 +19,14 @@ function Wait-Answer([bool]$Wanted) {
     return $answer
 }
 
-$null = Set-Date (Get-Date).AddHours(2)
-try {
-    "before $(Wait-Answer $false)"
-    $form = New-Object Windows.Forms.Form
-    $form.FormBorderStyle = 'None'
-    $form.StartPosition = 'Manual'
-    $form.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-    $form.TopMost = $true
-    $form.Show()
-    "window $($form.Handle)"
-    "during $(Wait-Answer $true)"
-    $form.Close()
-    "after $(Wait-Answer $false)"
-} finally {
-    $null = Set-Date (Get-Date).AddHours(-2)
-}
+"before $(Wait-Answer $false)"
+$form = New-Object Windows.Forms.Form
+$form.FormBorderStyle = 'None'
+$form.StartPosition = 'Manual'
+$form.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+$form.TopMost = $true
+$form.Show()
+"window $($form.Handle)"
+"during $(Wait-Answer $true)"
+$form.Close()
+"after $(Wait-Answer $false)"
