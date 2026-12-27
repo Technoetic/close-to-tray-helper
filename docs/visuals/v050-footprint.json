@@ -1,0 +1,28 @@
+{
+  "title": "v0.5.0은 유휴 CPU 시간을 13분의 1로 줄였습니다",
+  "note": "Windows 11(창·프로세스 ~400개) 1회 실측 · docs/VISUAL-GUIDE.md",
+  "accent": "blue",
+  "row_name": "항목",
+  "panels": [
+    {
+      "title": "유휴 25초간 프로세서 시간",
+      "subtitle": "짧을수록 좋음 · 코어 1개 점유율 포함",
+      "unit": "초",
+      "highlight": "v0.5.0",
+      "items": [
+        {"label": "v0.4.1", "value": 1.2, "text": "1.20초 (4.8%)"},
+        {"label": "v0.5.0", "value": 0.09, "text": "0.09초 (0.4%)"}
+      ]
+    },
+    {
+      "title": "작업 관리자 메모리 (단일 PC 실측)",
+      "subtitle": "전체 45MB 중 34MB는 빈 PowerShell 몫",
+      "unit": "MB",
+      "highlight": "도우미 포함",
+      "items": [
+        {"label": "빈 PowerShell", "value": 34},
+        {"label": "도우미 포함", "value": 45}
+      ]
+    }
+  ]
+}

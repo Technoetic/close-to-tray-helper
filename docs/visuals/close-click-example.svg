@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 364" font-size="18" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, 'Malgun Gothic', sans-serif">
+<!-- md-viz svg light -->
+  <title>마지막 Aside 창의 닫기(×)와 최소화만 트레이로 숨기고 나머지 닫기 동작은 그대로 통과시킵니다</title>
+  <desc>창이 1개일 때의 닫기(×) 클릭과 창 최소화는 트레이로 숨겨 aside 자동화를 유지합니다. 창이 2개일 때 하나의 × 클릭이나 Alt+F4·작업 표시줄 미리보기 ×는 그대로 통과해 평소처럼 닫힙니다.</desc>
+  <rect width="640" height="364" rx="12" fill="#ffffff"/>
+
+  <!-- Column labels & divider -->
+  <g fill="#59636e">
+    <text x="20" y="28">Aside 창 동작</text>
+    <text x="378" y="28">도우미 결과</text>
+  </g>
+  <path d="M282 38V348" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="5 4"/>
+
+  <!-- Row 1: Last window X -> intercepted (blue) -->
+  <rect x="20" y="46" width="248" height="72" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+  <rect x="30" y="62" width="48" height="36" rx="4" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
+  <rect x="31" y="63" width="46" height="10" rx="2" fill="#e6eaef"/>
+  <rect x="64" y="63" width="13" height="10" rx="2" fill="#0969da"/>
+  <path d="M68 66L73 70M73 66L68 70" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"/>
+  <text x="88" y="77" font-weight="600" fill="#1f2328">마지막 창 ×</text>
+  <text x="88" y="103" fill="#59636e">창 1개만 열림</text>
+
+  <!-- Row 2: Minimize -> hidden to tray (blue) -->
+  <rect x="20" y="130" width="248" height="62" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+  <rect x="30" y="144" width="48" height="34" rx="4" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
+  <rect x="31" y="145" width="46" height="10" rx="2" fill="#e6eaef"/>
+  <rect x="51" y="145" width="13" height="10" rx="2" fill="#0969da"/>
+  <path d="M54 152H61" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/>
+  <text x="88" y="167" font-weight="600" fill="#1f2328">창 최소화</text>
+
+  <!-- Row 3: 1 of 2 windows X -> passed through (gray) -->
+  <rect x="20" y="204" width="248" height="68" rx="8" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <rect x="30" y="216" width="38" height="28" rx="3" fill="#e6eaef" stroke="#8c959f" stroke-width="1.2"/>
+  <rect x="40" y="226" width="38" height="28" rx="3" fill="#ffffff" stroke="#8c959f" stroke-width="1.2"/>
+  <rect x="65" y="227" width="12" height="9" rx="2" fill="#8c959f"/>
+  <path d="M69 229.5L73 233.5M73 229.5L69 233.5" fill="none" stroke="#ffffff" stroke-width="1.3" stroke-linecap="round"/>
+  <text x="88" y="232" fill="#1f2328">창 2개 중 1개 ×</text>
+  <text x="88" y="258" fill="#59636e">마지막 창 아님</text>
+
+  <!-- Row 4: Alt+F4 or taskbar preview X -> passed through (gray) -->
+  <rect x="20" y="284" width="248" height="62" rx="8" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <rect x="30" y="302" width="21" height="24" rx="4" fill="#ffffff" stroke="#8c959f" stroke-width="1.3"/>
+  <rect x="35" y="312" width="11" height="4" rx="1" fill="#8c959f"/>
+  <rect x="55" y="302" width="23" height="24" rx="4" fill="#ffffff" stroke="#8c959f" stroke-width="1.3"/>
+  <rect x="61" y="312" width="11" height="4" rx="1" fill="#8c959f"/>
+  <text x="88" y="311" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#1f2328">Alt+F4</text>
+  <text x="88" y="336" fill="#59636e">작업 표시줄 ×</text>
+
+  <!-- Connecting curves -->
+  <g fill="none" stroke-width="2.5">
+    <path d="M268 82C320 82 324 98 370 98" stroke="#0969da"/>
+    <path d="M268 161C320 161 324 134 370 134" stroke="#0969da"/>
+  </g>
+  <g fill="none" stroke-width="2" stroke-dasharray="5 4">
+    <path d="M268 238C320 238 324 252 370 252" stroke="#8c959f"/>
+    <path d="M268 315C320 315 324 294 370 294" stroke="#8c959f"/>
+  </g>
+  <text x="326" y="70" text-anchor="middle" fill="#0969da">가로챔</text>
+  <text x="326" y="226" text-anchor="middle" fill="#59636e">통과</text>
+
+  <!-- Right Top Card: Hidden to tray -->
+  <rect x="378" y="46" width="242" height="146" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+  <rect x="378" y="46" width="6" height="146" rx="2" fill="#0969da"/>
+  <text x="396" y="76" font-size="20" font-weight="600" fill="#1f2328">트레이로 숨김</text>
+  <text x="396" y="104" fill="#1f2328">aside 계속 실행</text>
+  <text x="396" y="130" fill="#59636e">클릭 → 같은 창 복원</text>
+  <rect x="396" y="146" width="208" height="32" rx="6" fill="#ffffff" stroke="#d1d9e0" stroke-width="1.2"/>
+  <path d="M408 165L414 159L420 165" fill="none" stroke="#59636e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="428" y="152" width="20" height="20" rx="4" fill="#0969da"/>
+  <rect x="432" y="156" width="12" height="11" rx="1.5" fill="none" stroke="#ffffff" stroke-width="1.5"/>
+  <text x="458" y="168" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#1f2328">DeleteTab</text>
+
+  <!-- Right Bottom Card: Passed through -->
+  <rect x="378" y="204" width="242" height="142" rx="8" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <rect x="378" y="204" width="6" height="142" rx="2" fill="#8c959f"/>
+  <text x="396" y="236" font-size="20" font-weight="600" fill="#1f2328">평소처럼 닫힘</text>
+  <text x="396" y="268" fill="#59636e">창 2개: 해당 창만</text>
+  <text x="396" y="296" fill="#59636e">Alt+F4: 브라우저 종료</text>
+  <text x="396" y="324" fill="#59636e">도우미 종료: 창 복원</text>
+</svg>

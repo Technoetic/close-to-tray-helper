@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="404" viewBox="0 0 640 404" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif">
+<!-- md-viz bar light -->
+<title>v0.5.0은 유휴 CPU 시간을 13분의 1로 줄였습니다</title>
+<desc>v0.5.0은 유휴 CPU 시간을 13분의 1로 줄였습니다. 유휴 25초간 프로세서 시간: 짧을수록 좋음 · 코어 1개 점유율 포함. 작업 관리자 메모리 (단일 PC 실측): 전체 45MB 중 34MB는 빈 PowerShell 몫. 유휴 25초간 프로세서 시간, v0.4.1: 1.20초 (4.8%); 유휴 25초간 프로세서 시간, v0.5.0: 0.09초 (0.4%); 작업 관리자 메모리 (단일 PC 실측), 빈 PowerShell: 34 MB; 작업 관리자 메모리 (단일 PC 실측), 도우미 포함: 45 MB</desc>
+<rect x="0.75" y="0.75" width="638.5" height="402.5" rx="12" fill="#ffffff"/>
+<text x="20" y="39.52" font-size="24" fill="#1f2328" font-weight="600">v0.5.0은 유휴 CPU 시간을 13분의 1로 줄였습니다</text>
+<text x="20" y="79.6" font-size="20" fill="#1f2328" font-weight="600">유휴 25초간 프로세서 시간</text>
+<text x="20" y="103.64" font-size="18" fill="#59636e">짧을수록 좋음 · 코어 1개 점유율 포함</text>
+<text x="154.16" y="135" font-size="20" fill="#1f2328" text-anchor="end">v0.4.1</text>
+<path data-from="168.16" data-to="477.5" d="M168.16 118H473.5Q477.5 118 477.5 122V134Q477.5 138 473.5 138H168.16Z" fill="#8c959f"/>
+<text x="485.5" y="135" font-size="20" fill="#1f2328" font-weight="600">1.20초 (4.8%)</text>
+<text x="154.16" y="172" font-size="20" fill="#1f2328" text-anchor="end">v0.5.0</text>
+<path data-from="168.16" data-to="191.36" d="M168.16 155H187.36Q191.36 155 191.36 159V171Q191.36 175 187.36 175H168.16Z" fill="#0969da"/>
+<text x="199.36" y="172" font-size="20" fill="#1f2328" font-weight="600">0.09초 (0.4%)</text>
+<line x1="168.16" y1="114" x2="168.16" y2="183" stroke="#8c959f" stroke-width="1.5"/>
+<line x1="20" y1="194" x2="620" y2="194" stroke="#d1d9e0" stroke-width="1"/>
+<text x="20" y="227.6" font-size="20" fill="#1f2328" font-weight="600">작업 관리자 메모리 (단일 PC 실측)</text>
+<text x="20" y="251.64" font-size="18" fill="#59636e">전체 45MB 중 34MB는 빈 PowerShell 몫</text>
+<text x="154.16" y="283" font-size="20" fill="#1f2328" text-anchor="end">빈 PowerShell</text>
+<path data-from="168.16" data-to="401.89" d="M168.16 266H397.89Q401.89 266 401.89 270V282Q401.89 286 397.89 286H168.16Z" fill="#8c959f"/>
+<text x="409.89" y="283" font-size="20" fill="#1f2328" font-weight="600">34 MB</text>
+<text x="154.16" y="320" font-size="20" fill="#1f2328" text-anchor="end">도우미 포함</text>
+<path data-from="168.16" data-to="477.5" d="M168.16 303H473.5Q477.5 303 477.5 307V319Q477.5 323 473.5 323H168.16Z" fill="#0969da"/>
+<text x="485.5" y="320" font-size="20" fill="#1f2328" font-weight="600">45 MB</text>
+<line x1="168.16" y1="262" x2="168.16" y2="331" stroke="#8c959f" stroke-width="1.5"/>
+<text x="20" y="359.64" font-size="18" fill="#59636e">Windows 11(창·프로세스 ~400개) 1회 실측 ·</text>
+<text x="20" y="383.64" font-size="18" fill="#59636e">docs/VISUAL-GUIDE.md</text>
+</svg>
