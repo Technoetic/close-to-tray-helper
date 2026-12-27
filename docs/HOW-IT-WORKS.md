@@ -1,6 +1,6 @@
 # How it works
 
-[README](../README.md) · [한국어 도감](VISUAL-GUIDE.md) · [Security](../SECURITY.md)
+[README](../README.en.md) · [한국어 도감](VISUAL-GUIDE.md) · [Security](../SECURITY.md)
 
 Everything here describes [`close-to-tray.ps1`](../close-to-tray.ps1) as it is in this version. The tests compare the numbers on this page with the code.
 
@@ -64,7 +64,7 @@ Aside `1.0.1116.2` opened 128 KB pieces of shared memory in its main process, ab
 | Step | |
 |---|---|
 | Measure, every 60 seconds | Reads `SharedCommitUsage` of the browser's processes and takes the largest. It never reads the memory itself. 1 GB is 1024³ bytes. |
-| Decide | All conditions in the [README](../README.md#memory-restart) must hold. Sound is asked for last, on another thread, and only a clear "no sound" counts. If the answer takes 5 seconds or the browser's processes changed meanwhile, the helper waits for the next check. |
+| Decide | All conditions in the [README](../README.en.md#memory-restart) must hold. Sound is asked for last, on another thread, and only a clear "no sound" counts. If the answer takes 5 seconds or the browser's processes changed meanwhile, the helper waits for the next check. |
 | Close | Posts `WM_CLOSE` to the window and waits up to 60 seconds for the browser to end; 60 seconds more if the window is gone but the process is still busy. It never ends a process by force. |
 | Open again | Starts the same program file with `--restore-last-session` and the options it was running with, such as another profile folder. It leaves out web addresses, one-time options, and everything after `--single-argument` or `--`: Windows puts the name of an opened file there, and a name must never become an option. It waits up to 90 seconds for a window that stays. |
 | Back to the tray | Minimizes the new window and hides it, unless you clicked the icon meanwhile. A message tells you what happened. |

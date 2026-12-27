@@ -12,8 +12,8 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 TRAY = "close-to-tray.ps1"
 UNINSTALL = "uninstall.ps1"
 RUNNER = ".agents/skills/aside-repl/scripts/run_repl.py"
-READMES = {"en": "README.md", "ko": "README.ko.md"}
-DOCUMENTS = ("README.md", "README.ko.md", "SECURITY.md", "CONTRIBUTING.md", "docs/HOW-IT-WORKS.md", "docs/VISUAL-GUIDE.md",
+READMES = {"en": "README.en.md", "ko": "README.md"}
+DOCUMENTS = (*READMES.values(), "README.ko.md", "SECURITY.md", "CONTRIBUTING.md", "docs/HOW-IT-WORKS.md", "docs/VISUAL-GUIDE.md",
              ".agents/skills/aside-repl/SKILL.md")
 
 SECOND, MINUTE, HOUR = 1000, 60000, 3600000
@@ -74,6 +74,11 @@ class TestDocuments(unittest.TestCase):
     def assert_says(self, text: str, phrase: str, message: str) -> None:
         """assertIn would print the whole document."""
         self.assertTrue(phrase in text, f"{message}: {phrase!r} is missing")
+
+    def test_default_readme_and_language_links(self):
+        self.assertIn("[English](README.en.md)", read("README.md"))
+        self.assertIn("[한국어](README.md)", read("README.en.md"))
+        self.assertIn("](README.md)", read("README.ko.md"))
 
     def test_readme_shows_every_menu_item_as_it_is(self):
         texts = menu_texts()
@@ -137,20 +142,20 @@ class TestDocuments(unittest.TestCase):
         threshold = int(float(re.search(r"restartAtGB = ([\d.]+)", read(TRAY)).group(1)))
         self.assertEqual(len(re.findall(r"i\.SharedGB >= 2 \* basis;", read(TRAY))), 1)
         for name, phrase in (
-            ("README.md", f"A call ends after {limit} seconds"),
-            ("README.ko.md", f"한 번의 호출은 {limit}초"),
+            ("README.en.md", f"A call ends after {limit} seconds"),
+            ("README.md", f"한 번의 호출은 {limit}초"),
             (".agents/skills/aside-repl/SKILL.md", f"the default time limit is {limit} seconds"),
-            ("README.md", f"the browser holds {threshold} GB or more of that memory"),
-            ("README.ko.md", f"브라우저가 붙잡은 메모리가 {threshold}GB 이상입니다"),
-            ("README.md", f"when the browser holds {2 * threshold} GB or more"),
-            ("README.ko.md", f"브라우저가 {2 * threshold}GB 이상 붙잡으면"),
+            ("README.en.md", f"the browser holds {threshold} GB or more of that memory"),
+            ("README.md", f"브라우저가 붙잡은 메모리가 {threshold}GB 이상입니다"),
+            ("README.en.md", f"when the browser holds {2 * threshold} GB or more"),
+            ("README.md", f"브라우저가 {2 * threshold}GB 이상 붙잡으면"),
             ("docs/HOW-IT-WORKS.md", f"twice the limit ({2 * threshold} GB with the defaults)"),
             ("docs/VISUAL-GUIDE.md", f"기준의 두 배(기본값으로 {2 * threshold}GB)"),
         ):
             self.assert_says(words(name), phrase, name)
 
     def test_number_of_broken_copies(self):
-        for name, pattern in (("README.md", r"in more than (\d+) ways"), ("README.ko.md", r"(\d+)가지 넘게")):
+        for name, pattern in (("README.en.md", r"in more than (\d+) ways"), ("README.md", r"(\d+)가지 넘게")):
             claimed = int(re.search(pattern, read(name)).group(1))
             self.assertGreater(len(broken_copies.BROKEN), claimed, name)
 

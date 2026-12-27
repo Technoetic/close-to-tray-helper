@@ -1034,7 +1034,7 @@ class TestBundleInstall(unittest.TestCase):
     def test_uninstall_line_with_an_option_from_the_readme(self):
         """After /k, cmd.exe keeps or drops the outer quotation marks, depending on the characters in the path."""
         line = re.search(r'^cmd /k ""%LOCALAPPDATA%.*"$', (REPO / "README.md").read_text(encoding="utf-8"), re.M).group(0)
-        self.assertIn(f"\n{line}\n", (REPO / "README.ko.md").read_text(encoding="utf-8"))
+        self.assertIn(f"\n{line}\n", (REPO / "README.en.md").read_text(encoding="utf-8"))
         startup = self.root / "startup"
         startup.mkdir()
         for name in ("with a space", "without", "R&D", "Kim(x)"):

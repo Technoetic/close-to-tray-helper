@@ -29,6 +29,7 @@ RELEASE_FILES = (
     "close-to-tray-launch.vbs",
     "LICENSE",
     "README.md",
+    "README.en.md",
     "README.ko.md",
     "SECURITY.md",
     ".agents/skills/aside-repl/SKILL.md",
@@ -106,7 +107,7 @@ def build_release_bundle(out_dir: Path, repo: Path = REPO_ROOT) -> tuple[Path, P
             # All shipped files are text. Produce the same bytes for Windows
             # regardless of the builder's Git checkout line-ending setting.
             data = src.read_bytes().replace(b"\r\n", b"\n")
-            if rel in ("README.md", "README.ko.md", "SECURITY.md"):
+            if rel in ("README.md", "README.en.md", "README.ko.md", "SECURITY.md"):
                 data = online_links(data.decode("utf-8"), version).encode("utf-8")
             data = data.replace(b"\n", b"\r\n")
             info = zipfile.ZipInfo(filename=f"{prefix}/{rel}", date_time=zip_date)
