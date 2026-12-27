@@ -1,0 +1,29 @@
+{
+  "title": "네트워크 없이 로컬에서 동작하는 3계층 구조",
+  "note": "점선은 기존 프로그램 · 출처: close-to-tray.ps1, SECURITY.md",
+  "accent": "blue",
+  "row_name": "구성 요소",
+  "layers": [
+    {
+      "boxes": [
+        {"label": "사용자 조작", "note": "닫기(×) · 최소화 · 메뉴", "span": 2, "to": ["close-to-tray.ps1"]},
+        {"label": "AI 코딩 도구", "note": "/aside-repl", "span": 1, "to": ["run_repl.py"]}
+      ]
+    },
+    {
+      "title": "Close to Tray Helper (로컬 전용)",
+      "highlight": true,
+      "boxes": [
+        {"label": "close-to-tray.ps1", "code": true, "span": 2, "note": "WH_MOUSE_LL · ITaskbarList", "to": ["Windows API", "Aside.exe"]},
+        {"label": "run_repl.py", "code": true, "span": 1, "note": "120초 · SHA-256", "to": ["aside CLI"]}
+      ]
+    },
+    {
+      "boxes": [
+        {"label": "Windows API", "outside": true, "note": "UIA · 메모리 계수"},
+        {"label": "Aside.exe", "outside": true, "note": "창 숨김 · 세션 유지"},
+        {"label": "aside CLI", "outside": true, "note": "aside repl 실행"}
+      ]
+    }
+  ]
+}
