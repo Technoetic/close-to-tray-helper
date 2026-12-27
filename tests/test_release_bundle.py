@@ -21,7 +21,7 @@ from build_release_zip import helper_version  # noqa: E402
 VERSION = helper_version()
 CONTENT = """
     install.cmd install.ps1 uninstall.cmd uninstall.ps1 close-to-tray.ps1 close-to-tray-launch.vbs
-    LICENSE README.md README.ko.md SECURITY.md
+    LICENSE README.md README.en.md README.ko.md SECURITY.md
     .agents/skills/aside-repl/SKILL.md .agents/skills/aside-repl/scripts/run_repl.py
     .agents/skills/aside-repl/examples/readme-title.js
 """.split()
@@ -52,7 +52,7 @@ LIVE_HELPER = _live_helper_running()
 class TestReleaseBundle(unittest.TestCase):
     def test_documents_name_the_version_of_the_script(self):
         minor = VERSION.rsplit(".", 1)[0]
-        for name in ("README.md", "README.ko.md"):
+        for name in ("README.md", "README.en.md"):
             text = (REPO / name).read_text(encoding="utf-8")
             self.assertEqual(set(re.findall(r"close-to-tray-helper-(\d+\.\d+\.\d+)-windows\.zip", text)), {VERSION}, name)
             self.assertEqual(re.findall(r"gh release verify(?:-asset)? v(\d+\.\d+\.\d+)", text), [VERSION] * 2, name)
