@@ -78,7 +78,9 @@ class TestDocuments(unittest.TestCase):
     def test_default_readme_and_language_links(self):
         self.assertIn("[English](README.en.md)", read("README.md"))
         self.assertIn("[한국어](README.md)", read("README.en.md"))
-        self.assertIn("](README.md)", read("README.ko.md"))
+        index = read("README.ko.md")
+        self.assertIn("](README.md)", index)
+        self.assertEqual(index.splitlines()[0], read("README.md").splitlines()[0])
 
     def test_readme_shows_every_menu_item_as_it_is(self):
         texts = menu_texts()

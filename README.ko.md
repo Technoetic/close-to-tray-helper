@@ -1,4 +1,4 @@
-# Close to Tray Helper 한국어 안내
+# Close to Tray Helper
 
 **[한국어 설명서 전체 보기](README.md)** · [English](README.en.md)
 
